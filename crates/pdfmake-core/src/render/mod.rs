@@ -2,17 +2,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{
-    CidFontType, ColorSpaceOperand, FontFlags, FunctionShadingType, LineCapStyle, LineJoinStyle,
-    SystemInfo, UnicodeCmap,
+    ActionType, AnnotationFlags, AnnotationType, CidFontType, ColorSpaceOperand, FontFlags,
+    FunctionShadingType, LineCapStyle, LineJoinStyle, SystemInfo, UnicodeCmap,
 };
-use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+use pdf_writer::{Content, Filter, Finish, Name, Null, Pdf, Rect, Ref, Str, TextStr};
 use subsetter::GlyphRemapper;
 use ttf_parser::Face;
 
 use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{ImageData, ImagePixels};
-use crate::layout::{LayoutResult, PageItem, Paint, PathOp, PositionedSpan};
+use crate::layout::{LaidOutPage, LayoutResult, PageItem, Paint, PathOp, PositionedSpan};
 use crate::model::DocumentDefinition;
 use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
@@ -69,6 +69,65 @@ impl pdf_writer::Primitive for RawOperand<'_> {
 /// the shaped one, rounded to 1/100 unit so f32 noise does not bloat the content stream.
 fn tj_adjust(default: f32, advance: f32, font_size: f32) -> f32 {
     ((default - advance) / font_size * 100_000.0).round() / 100.0
+}
+
+/// pdfkit's link annotations (no border, printable): one per target of each link area. A
+/// `linkToPage` beyond the last page is skipped.
+fn write_link_annotations(
+    pdf: &mut Pdf,
+    alloc: &mut impl FnMut() -> Ref,
+    page: &LaidOutPage,
+    page_ids: &[Ref],
+) -> Vec<Ref> {
+    let page_h = page.size.height;
+    let mut refs = Vec::new();
+    for link in page.links() {
+        let [x, y, w, h] = link.rect;
+        let rect = Rect::new(x, page_h - y - h, x + w, page_h - y);
+        let target_page = link
+            .targets
+            .page
+            .and_then(|p| page_ids.get(p as usize - 1))
+            .copied();
+        let mut annotate = |pdf: &mut Pdf, write: &dyn Fn(&mut pdf_writer::writers::Annotation)| {
+            let id = alloc();
+            let mut annotation = pdf.annotation(id);
+            annotation
+                .subtype(AnnotationType::Link)
+                .rect(rect)
+                .border(0.0, 0.0, 0.0, None)
+                .flags(AnnotationFlags::PRINT);
+            write(&mut annotation);
+            annotation.finish();
+            refs.push(id);
+        };
+        if let Some(ref url) = link.targets.url {
+            annotate(pdf, &|a| {
+                a.action()
+                    .action_type(ActionType::Uri)
+                    .uri(Str(url.as_bytes()));
+            });
+        }
+        if let Some(page_ref) = target_page {
+            annotate(pdf, &|a| {
+                a.insert(Name(b"Dest"))
+                    .array()
+                    .item(page_ref)
+                    .item(Name(b"XYZ"))
+                    .item(Null)
+                    .item(Null)
+                    .item(Null);
+            });
+        }
+        if let Some(ref name) = link.targets.destination {
+            annotate(pdf, &|a| {
+                a.action()
+                    .action_type(ActionType::GoTo)
+                    .pair(Name(b"D"), Str(name.as_bytes()));
+            });
+        }
+    }
+    refs
 }
 
 /// pdfkit's `linearGradient` with evenly spaced stops: an axial shading pattern whose
@@ -157,6 +216,8 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
     for (idx, item) in items.iter().enumerate() {
         let span = match item {
             PageItem::Text(span) => span,
+            // Not drawn: they do not end a line's decoration.
+            PageItem::Link(_) | PageItem::Destination(_) => continue,
             _ => {
                 flush(group.take(), &mut out);
                 continue;
@@ -353,11 +414,32 @@ pub fn render_pdf(
         }
     }
 
+    // Page objects are allocated up front: links and destinations refer to any page.
+    let page_ids: Vec<Ref> = layout.pages.iter().map(|_| alloc()).collect();
+    // Named destinations (first line of each text node with an `id`); a name repeated, for
+    // example by a header on every page, keeps its first occurrence. Sorted for the name tree.
+    let mut destinations: BTreeMap<&[u8], (Ref, usize, f32, f32)> = BTreeMap::new();
+    for (page_idx, page) in layout.pages.iter().enumerate() {
+        for d in page.destinations() {
+            if !destinations.contains_key(d.name.as_bytes()) {
+                destinations.insert(d.name.as_bytes(), (alloc(), page_idx, d.x, d.y));
+            }
+        }
+    }
+
     // Write Catalog & Document Info
     {
         let print_action = options.open_action_as_print.then(&mut alloc);
         let mut catalog = pdf.catalog(catalog_id);
         catalog.pages(pages_id);
+        if !destinations.is_empty() {
+            let mut names = catalog.names();
+            let mut tree = names.destinations();
+            let mut entries = tree.names();
+            for (name, (r, ..)) in &destinations {
+                entries.insert(Str(name), *r);
+            }
+        }
         if encrypting {
             // AES-256 (R6) is an Adobe extension level 8 feature of PDF 1.7.
             let mut ext = catalog.insert(Name(b"Extensions")).dict();
@@ -376,6 +458,12 @@ pub fn render_pdf(
                 .pair(Name(b"S"), Name(b"Named"))
                 .pair(Name(b"N"), Name(b"Print"));
         }
+    }
+    for (r, page_idx, x, y) in destinations.values() {
+        let page_h = layout.pages[*page_idx].size.height;
+        pdf.destination(*r)
+            .page(page_ids[*page_idx])
+            .xyz(*x, page_h - y, None);
     }
     for (&k, (_, gs_ref)) in &gs_map {
         pdf.ext_graphics(*gs_ref)
@@ -443,7 +531,7 @@ pub fn render_pdf(
     let mut page_refs = Vec::with_capacity(layout.pages.len());
     let total_pages = layout.pages.len().max(1);
     for (page_idx, page) in layout.pages.iter().enumerate() {
-        let page_id = alloc();
+        let page_id = page_ids[page_idx];
         let content_id = alloc();
         page_refs.push(page_id);
         let page_h = page.size.height;
@@ -515,6 +603,8 @@ pub fn render_pdf(
                     content.restore_state();
                     continue;
                 }
+                // Annotations and destinations are written outside the content stream.
+                PageItem::Link(_) | PageItem::Destination(_) => continue,
                 PageItem::Vector(v) => {
                     content.save_state();
                     let gs_key = (opacity_key(v.fill_opacity), opacity_key(v.stroke_opacity));
@@ -724,10 +814,15 @@ pub fn render_pdf(
         }
         content_stream.finish();
 
+        let annotations = write_link_annotations(&mut pdf, &mut alloc, page, &page_ids);
+
         let mut page_writer = pdf.page(page_id);
         page_writer.parent(pages_id);
         page_writer.media_box(Rect::new(0.0, 0.0, page.size.width, page.size.height));
         page_writer.contents(content_id);
+        if !annotations.is_empty() {
+            page_writer.annotations(annotations);
+        }
         let mut resources = page_writer.resources();
         let mut font_dict = resources.fonts();
         for (_, res) in &font_list {

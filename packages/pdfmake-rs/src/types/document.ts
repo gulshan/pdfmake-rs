@@ -4,7 +4,7 @@
  * Every document typed with `@types/pdfmake`'s `TDocumentDefinitions` is assignable to
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
- * The engine accepts but does not render yet: links, `absolutePosition`/`relativePosition`,
+ * The engine accepts but does not render yet: `linkToFile`, `absolutePosition`/`relativePosition`,
  * table of contents and outlines, page/text references, QR codes, attachments,
  * watermarks, patterns, `sup`/`sub`, `noWrap`, `wordBreak`, `fontFeatures`,
  * `decorationStyle`/`decorationColor`/`decorationThickness`, `preserveTrailingSpaces`, table
@@ -102,6 +102,15 @@ export interface Position {
 
 /** Style properties; usable inline on content nodes, in `styles` and in `defaultStyle`. */
 export interface Style {
+  /**
+   * Link targets. Text inherits them from enclosing nodes and styles (pdfmake reads them from
+   * the style stack); images and SVGs use only their own.
+   */
+  link?: string;
+  /** 1-based page number. */
+  linkToPage?: number;
+  /** Name of a text node's `id`; its first line is the destination. */
+  linkToDestination?: string;
   font?: string;
   fontSize?: number;
   /** OpenType feature tags such as `"liga"` or `"smcp"`. */
@@ -173,6 +182,7 @@ export type ContentNode =
 /** Properties shared by all content nodes. */
 export interface ContentBase extends Style {
   style?: StyleReference;
+  /** On text: the first line becomes a named destination for `linkToDestination`. */
   id?: string;
   pageBreak?: PageBreak;
   pageOrientation?: PageOrientation;

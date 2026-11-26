@@ -7,9 +7,6 @@ import { PdfMakeError, type UnknownProperty } from "./errors.js";
  */
 const PDFMAKE_PROPERTIES = new Set([
   // links, positioning, references, outlines and table of contents
-  "link",
-  "linkToPage",
-  "linkToDestination",
   "linkToFile",
   "absolutePosition",
   "relativePosition",

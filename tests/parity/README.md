@@ -7,6 +7,8 @@ Rust core (`crates/pdfmake-core/examples/render_json.rs`), using the same Roboto
    positions (tolerance 2 pt; a fixture passes when ≥ 90 % of lines match).
 2. **Pixels**: rasterizes every page (pdfjs + `@napi-rs/canvas`, scale 1.5) and compares
    with pixelmatch (fails above 1 % differing pixels; anti-aliasing is ignored).
+3. **Links**: compares link annotations (target and rectangle, merged per target and line,
+   since pdfmake writes one per word) and named destinations, with the same tolerance.
 
 ```powershell
 npm install

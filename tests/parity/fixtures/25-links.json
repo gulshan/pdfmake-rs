@@ -1,0 +1,45 @@
+{
+  "styles": { "link": { "color": "blue", "decoration": "underline", "link": "https://styled.example" } },
+  "content": [
+    { "text": "Links", "fontSize": 16, "bold": true },
+    {
+      "text": [
+        "Plain text, then ",
+        { "text": "an inline link", "link": "https://example.com/inline", "color": "blue", "decoration": "underline" },
+        " and ",
+        { "text": "a styled link", "style": "link" },
+        "."
+      ]
+    },
+    {
+      "stack": ["Every line in this stack links to the same place.", { "text": "This one has its own link.", "link": "https://example.com/own" }],
+      "link": "https://example.com/stack",
+      "margin": [0, 6, 0, 0]
+    },
+    {
+      "text": "A justified paragraph that links somewhere and wraps over more than one line, so every line gets its own link area with the widened gaps.",
+      "alignment": "justify",
+      "link": "https://example.com/justified",
+      "margin": [0, 6, 0, 0]
+    },
+    { "text": "Go to page 2", "linkToPage": 2, "color": "blue", "margin": [0, 6, 0, 0] },
+    { "text": "Go to the chapter", "linkToDestination": "chapter", "color": "blue" },
+    {
+      "table": {
+        "body": [[{ "text": "Link in a cell", "link": "https://example.com/cell" }, "No link"]]
+      },
+      "margin": [0, 6, 0, 0]
+    },
+    {
+      "columns": [
+        { "image": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8/5+hHgAHggJ/PchI7wAAAABJRU5ErkJggg==", "width": 40, "height": 20, "link": "https://example.com/image" },
+        { "svg": "<svg width=\"30\" height=\"20\" viewBox=\"0 0 30 20\"><rect width=\"30\" height=\"20\" fill=\"#3a7\"/></svg>", "linkToPage": 2 },
+        { "text": "Images and SVGs link with their own properties." }
+      ],
+      "columnGap": 10,
+      "margin": [0, 6, 0, 0]
+    },
+    { "text": "Chapter", "id": "chapter", "fontSize": 16, "bold": true, "pageBreak": "before" },
+    { "text": ["The chapter heading above is a named destination; ", { "text": "back to the top", "linkToPage": 1, "color": "blue" }, "."] }
+  ]
+}

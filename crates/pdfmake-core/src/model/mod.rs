@@ -231,6 +231,14 @@ pub struct ContentObject {
     /// Vector drawing: rectangles, ellipses, lines, polylines and SVG paths.
     #[serde(default)]
     pub canvas: Option<Vec<CanvasVector>>,
+    /// Link annotations: a URL, a page number (1-based) or a named destination. Text inherits
+    /// them from enclosing nodes and styles; images and SVGs use their own.
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub link_to_page: Option<f64>,
+    #[serde(default)]
+    pub link_to_destination: Option<String>,
     #[serde(default)]
     pub width: Option<Dimension>,
     #[serde(default)]
@@ -312,6 +320,8 @@ pub struct ContentObject {
     pub margin_bottom: Option<f32>,
     #[serde(default)]
     pub unbreakable: Option<bool>,
+    /// Node id (`pageBreakBefore` node info; on text, the first line becomes the named
+    /// destination for `linkToDestination`).
     #[serde(default)]
     pub id: Option<String>,
     #[serde(default)]
@@ -568,6 +578,51 @@ pub struct Style {
     pub column_gap: Option<f32>,
     #[serde(default)]
     pub decoration: Option<String>,
+    #[serde(default)]
+    pub link: Option<String>,
+    #[serde(default)]
+    pub link_to_page: Option<f64>,
+    #[serde(default)]
+    pub link_to_destination: Option<String>,
+}
+
+/// Link targets of a node or style (any of them may be set; each makes its own annotation).
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct LinkTargets {
+    pub url: Option<std::rc::Rc<str>>,
+    /// 1-based page number.
+    pub page: Option<u32>,
+    pub destination: Option<std::rc::Rc<str>>,
+}
+
+impl LinkTargets {
+    /// `base` with the targets in `link`, `link_to_page` and `link_to_destination` replaced;
+    /// `None` when nothing changes.
+    pub fn merge(
+        base: Option<&std::rc::Rc<Self>>,
+        link: Option<&String>,
+        page: Option<f64>,
+        destination: Option<&String>,
+    ) -> Option<std::rc::Rc<Self>> {
+        if link.is_none() && page.is_none() && destination.is_none() {
+            return None;
+        }
+        let mut out = base.map(|b| (**b).clone()).unwrap_or_default();
+        if let Some(url) = link {
+            out.url = Some(url.as_str().into());
+        }
+        if let Some(page) = page {
+            out.page = (page.is_finite() && page >= 1.0).then_some(page as u32);
+        }
+        if let Some(name) = destination {
+            out.destination = Some(name.as_str().into());
+        }
+        Some(std::rc::Rc::new(out))
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.url.is_none() && self.page.is_none() && self.destination.is_none()
+    }
 }
 
 /// pdfmake's `marginLeft`, `marginTop`, `marginRight` and `marginBottom` of a node or style.

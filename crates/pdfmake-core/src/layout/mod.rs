@@ -18,8 +18,8 @@ use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
     Alignment, CallbackId, Color, ContentNode, ContentObject, Dimension, DocumentDefinition,
-    DynamicContent, ImageSource, Inheritable, InlineTableLayout, ListSeparator, PageBreak,
-    PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
+    DynamicContent, ImageSource, Inheritable, InlineTableLayout, LinkTargets, ListSeparator,
+    PageBreak, PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
     UnbreakableOverflowPolicy,
 };
 use crate::standard_fonts::StandardFont;
@@ -46,6 +46,8 @@ pub struct ResolvedStyle {
     pub character_spacing: f32,
     pub decoration: Option<String>,
     pub margin: PageMargins,
+    /// Inherited link targets (pdfmake resolves `link*` through the whole style stack).
+    pub links: Option<Rc<LinkTargets>>,
 }
 
 const ZERO_MARGINS: PageMargins = PageMargins {
@@ -97,6 +99,14 @@ impl ResolvedStyle {
         match style.margin {
             Some(ref m) => self.margin = m.resolve(),
             None => style.margin_sides().apply_to(&mut self.margin),
+        }
+        if let Some(links) = LinkTargets::merge(
+            self.links.as_ref(),
+            style.link.as_ref(),
+            style.link_to_page,
+            style.link_to_destination.as_ref(),
+        ) {
+            self.links = Some(links);
         }
     }
 
@@ -152,6 +162,14 @@ impl ResolvedStyle {
         match obj.margin {
             Some(ref m) => self.margin = m.resolve(),
             None => obj.margin_sides().apply_to(&mut self.margin),
+        }
+        if let Some(links) = LinkTargets::merge(
+            self.links.as_ref(),
+            obj.link.as_ref(),
+            obj.link_to_page,
+            obj.link_to_destination.as_ref(),
+        ) {
+            self.links = Some(links);
         }
     }
 }
@@ -226,7 +244,23 @@ pub struct PositionedEllipse {
     pub line_width: f32,
 }
 
-/// A drawable item on a page; items are painted in order.
+/// A link annotation; `rect` is `[x, y, width, height]` with `y` the top edge (top-down).
+#[derive(Debug, Clone)]
+pub struct LinkArea {
+    pub rect: [f32; 4],
+    pub targets: Rc<LinkTargets>,
+}
+
+/// A named destination (`id` of a text node) at a top-down point of its page.
+#[derive(Debug, Clone)]
+pub struct NamedDestination {
+    pub name: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A drawable item on a page; items are painted in order. `Link` and `Destination` are not
+/// painted: they become annotations and named destinations.
 #[derive(Debug, Clone)]
 pub enum PageItem {
     Text(PositionedSpan),
@@ -236,6 +270,8 @@ pub enum PageItem {
     Ellipse(PositionedEllipse),
     /// A `canvas` vector.
     Vector(PositionedVector),
+    Link(LinkArea),
+    Destination(NamedDestination),
 }
 
 /// List marker waiting for the first line of its list item (pdfmake attaches markers
@@ -314,6 +350,20 @@ impl LaidOutPage {
     pub fn vectors(&self) -> impl Iterator<Item = &PositionedVector> {
         self.items.iter().filter_map(|i| match i {
             PageItem::Vector(v) => Some(v),
+            _ => None,
+        })
+    }
+
+    pub fn links(&self) -> impl Iterator<Item = &LinkArea> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Link(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    pub fn destinations(&self) -> impl Iterator<Item = &NamedDestination> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Destination(d) => Some(d),
             _ => None,
         })
     }
@@ -429,6 +479,7 @@ fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
         character_spacing: 0.0,
         decoration: None,
         margin: ZERO_MARGINS,
+        links: None,
     };
     if let Some(ref ds) = doc.default_style {
         base.apply_style(ds);
@@ -925,6 +976,23 @@ struct LayoutEngine<'a> {
     /// Offset from the top of a new page while laying out the cells of a table row (its top
     /// padding, plus its top line in tables without header rows).
     row_break_offset: f32,
+    /// `id` of the text node being laid out: its first line becomes a named destination.
+    pending_destination: Option<&'a str>,
+}
+
+/// pdfmake `getNodeId`: the node's `id`, or the first `id` among its inline text items.
+fn node_id(obj: &ContentObject) -> Option<&str> {
+    fn in_node(node: &ContentNode) -> Option<&str> {
+        match node {
+            ContentNode::Object(o) => node_id(o),
+            ContentNode::Array(items) => items.iter().find_map(in_node),
+            _ => None,
+        }
+    }
+    obj.id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .or_else(|| obj.text.as_deref().and_then(in_node))
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -964,6 +1032,7 @@ impl<'a> LayoutEngine<'a> {
             font_cache: RefCell::default(),
             reserved_bottom: 0.0,
             row_break_offset: 0.0,
+            pending_destination: None,
         };
         engine.set_geometry(page_size, margins);
         engine
@@ -1242,7 +1311,10 @@ impl<'a> LayoutEngine<'a> {
         self.area_width = (self.area_width - style.margin.left - style.margin.right).max(1.0);
 
         if let Some(ref text_node) = obj.text {
-            self.layout_text_node(text_node, &style)?;
+            self.pending_destination = node_id(obj);
+            let laid_out = self.layout_text_node(text_node, &style);
+            self.pending_destination = None;
+            laid_out?;
         } else if let Some(ref stack) = obj.stack {
             for child in stack {
                 self.layout_node(child, &style)?;
@@ -1471,8 +1543,28 @@ impl<'a> LayoutEngine<'a> {
             opacity: obj.opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             clip: clip.then_some([x, y, w, h]),
         }));
+        // pdfmake: images and SVGs link only with their own `link*` properties.
+        if let Some(targets) = LinkTargets::merge(
+            None,
+            obj.link.as_ref(),
+            obj.link_to_page,
+            obj.link_to_destination.as_ref(),
+        ) {
+            let rect = if clip {
+                [x, y, w, h]
+            } else {
+                [x + draw[0], y + draw[1], draw[2], draw[3]]
+            };
+            self.push_link(rect, targets);
+        }
         self.cursor_y += h;
         Ok(())
+    }
+
+    fn push_link(&mut self, rect: [f32; 4], targets: Rc<LinkTargets>) {
+        if !targets.is_empty() {
+            self.push_item(PageItem::Link(LinkArea { rect, targets }));
+        }
     }
 
     /// pdfmake `ElementWriter.addCanvas`: the canvas moves to the next page when it does not
@@ -1948,6 +2040,17 @@ impl<'a> LayoutEngine<'a> {
                 let (text, style) = &runs[run];
                 let font = &fonts[run];
                 let (run_height, run_ascender) = metrics[run];
+                if k == 0 {
+                    // pdfmake: the node's first line is its `id` destination, at the top of
+                    // the line's first inline.
+                    if let Some(name) = self.pending_destination.take() {
+                        self.push_item(PageItem::Destination(NamedDestination {
+                            name: name.to_string(),
+                            x,
+                            y: y_baseline - run_ascender,
+                        }));
+                    }
+                }
                 let span_end = end - 1 == last;
                 let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
                 if span_end {
@@ -1996,7 +2099,18 @@ impl<'a> LayoutEngine<'a> {
                     background: style.background,
                     decoration: style.decoration.clone(),
                 }));
-                x += (k..end).map(|i| words[i].width + shift(i)).sum::<f32>();
+                let advance = (k..end).map(|i| words[i].width + shift(i)).sum::<f32>();
+                if let Some(ref targets) = style.links {
+                    // pdfkit: from the top of the inline, as tall as the font's line height
+                    // without the `lineHeight` factor, and as wide as the inline text including
+                    // a trailing space (also at the end of a line).
+                    let font_height = run_height / style.line_height.max(f32::EPSILON);
+                    self.push_link(
+                        [x, y_baseline - run_ascender, advance, font_height],
+                        targets.clone(),
+                    );
+                }
+                x += advance;
                 k = end;
             }
             self.cursor_y += line_h;

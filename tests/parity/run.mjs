@@ -79,6 +79,7 @@ function compare(js, rs) {
     matched: 0,
     maxDx: 0,
     maxDy: 0,
+    links: 0,
     issues: [],
   };
   if (js.pages.length !== rs.pages.length) {
@@ -121,15 +122,38 @@ function compare(js, rs) {
     for (const extra of pool) {
       result.issues.push(`p${p + 1} extra "${extra.text.slice(0, 60)}" @(${extra.x.toFixed(1)},${extra.y.toFixed(1)})`);
     }
+    // Link areas: same targets, rectangles within the tolerance.
+    const links = rp ? [...rp.links] : [];
+    for (const link of page.links) {
+      result.links++;
+      const i = links.findIndex(
+        (l) => l.target === link.target && l.rect.every((v, k) => Math.abs(v - link.rect[k]) <= TOLERANCE),
+      );
+      if (i < 0) {
+        result.issues.push(`p${p + 1} link ${link.target} [${link.rect.map((v) => v.toFixed(1))}] missing or moved`);
+      } else {
+        links.splice(i, 1);
+      }
+    }
+    for (const extra of links) {
+      result.issues.push(`p${p + 1} extra link ${extra.target} [${extra.rect.map((v) => v.toFixed(1))}]`);
+    }
   });
+  for (const [name, d] of Object.entries(js.destinations)) {
+    const r = rs.destinations[name];
+    if (!r || r.page !== d.page || Math.abs(r.x - d.x) > TOLERANCE || Math.abs(r.y - d.y) > TOLERANCE) {
+      result.issues.push(`destination ${name}: pdfmake ${JSON.stringify(d)}, rs ${JSON.stringify(r)}`);
+    }
+  }
+  const linkIssues = result.issues.filter((i) => / (extra )?link |^destination /.test(i)).length;
   result.ratio = result.total ? result.matched / result.total : 1;
-  result.pass = result.jsPages === result.rsPages && result.ratio >= PASS_RATIO;
+  result.pass = result.jsPages === result.rsPages && result.ratio >= PASS_RATIO && linkIssues === 0;
   return result;
 }
 
 const report = {};
 let failures = 0;
-console.log("\nfixture                 pages(js/rs)  lines   match   maxDx  maxDy  pixels  result");
+console.log("\nfixture                 pages(js/rs)  lines   match   maxDx  maxDy  pixels  links  result");
 for (const name of Object.keys(docs)) {
   const js = await extract(path.join(jsOut, `${name}.pdf`));
   const rsDoc = await extract(path.join(rsOut, `${name}.pdf`));
@@ -157,7 +181,7 @@ for (const name of Object.keys(docs)) {
   if (!r.pass) failures++;
   const px = visual ? `${(r.maxPixelDiff * 100).toFixed(2)}%` : "-";
   console.log(
-    `${name.padEnd(24)}${`${r.jsPages}/${r.rsPages}`.padEnd(14)}${String(r.total).padEnd(8)}${(r.ratio * 100).toFixed(0).padStart(4)}%  ${r.maxDx.toFixed(1).padStart(6)} ${r.maxDy.toFixed(1).padStart(6)}  ${px.padStart(6)}  ${r.pass ? "PASS" : "FAIL"}`,
+    `${name.padEnd(24)}${`${r.jsPages}/${r.rsPages}`.padEnd(14)}${String(r.total).padEnd(8)}${(r.ratio * 100).toFixed(0).padStart(4)}%  ${r.maxDx.toFixed(1).padStart(6)} ${r.maxDy.toFixed(1).padStart(6)}  ${px.padStart(6)}  ${String(r.links).padStart(5)}  ${r.pass ? "PASS" : "FAIL"}`,
   );
 }
 fs.writeFileSync(path.join(work, "report.json"), JSON.stringify(report, null, 2));

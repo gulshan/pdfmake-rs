@@ -29,7 +29,43 @@ export async function extract(file) {
       }
     }
     for (const l of lines) l.text = l.text.replace(/\s+/g, " ").trim();
-    pages.push({ width: vp.width, height: vp.height, lines });
+    pages.push({ width: vp.width, height: vp.height, lines, links: await linkAreas(pdf, page) });
   }
-  return { pages };
+  return { pages, destinations: await namedDestinations(pdf) };
+}
+
+/**
+ * Link annotations as `{ target, rect }`, one per target and line: pdfmake writes one per
+ * word, pdfmake-rs one per span, so rectangles with the same target and bottom are merged.
+ */
+async function linkAreas(pdf, page) {
+  const areas = new Map();
+  for (const a of await page.getAnnotations()) {
+    if (a.subtype !== "Link") continue;
+    let target = a.url ?? a.unsafeUrl;
+    if (!target && typeof a.dest === "string") target = `#${a.dest}`;
+    if (!target && Array.isArray(a.dest)) {
+      // pdfmake writes `linkToPage` as a page index, pdfmake-rs as a page reference.
+      const index = typeof a.dest[0] === "number" ? a.dest[0] : await pdf.getPageIndex(a.dest[0]);
+      target = `page ${index + 1}`;
+    }
+    const key = `${target} ${a.rect[1].toFixed(1)}`;
+    const r = areas.get(key)?.rect ?? [Infinity, Infinity, -Infinity, -Infinity];
+    const rect = [
+      Math.min(r[0], a.rect[0]),
+      Math.min(r[1], a.rect[1]),
+      Math.max(r[2], a.rect[2]),
+      Math.max(r[3], a.rect[3]),
+    ];
+    areas.set(key, { target, rect });
+  }
+  return [...areas.values()];
+}
+
+async function namedDestinations(pdf) {
+  const out = {};
+  for (const [name, d] of Object.entries((await pdf.getDestinations()) ?? {})) {
+    out[name] = { page: (await pdf.getPageIndex(d[0])) + 1, x: d[2] ?? 0, y: d[3] ?? 0 };
+  }
+  return out;
 }

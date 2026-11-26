@@ -9,7 +9,7 @@ fn reports_paths_of_unknown_properties() {
         "styles": { "header": { "fontSize": 18, "fontSze": 12 } },
         "content": [
             "plain",
-            { "text": "linked", "link": "https://example.com", "bold": true },
+            { "text": "linked", "linkToFile": "notes.txt", "bold": true },
             { "stack": [{ "qr": "data" }, { "text": "ok", "colour": "red" }] },
             { "table": { "body": [[{ "text": "cell", "verticalAlignment": "middle" }]] } },
             { "ul": ["a"], "type": "square" }
@@ -19,7 +19,7 @@ fn reports_paths_of_unknown_properties() {
         unknown_properties(doc).unwrap(),
         // serde_json objects iterate in key order
         [
-            "content[1].link",
+            "content[1].linkToFile",
             "content[2].stack[0].qr",
             "content[2].stack[1].colour",
             "content[3].table.body[0][0].verticalAlignment",

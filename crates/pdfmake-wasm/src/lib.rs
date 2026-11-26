@@ -108,7 +108,7 @@ impl WasmPdfMake {
         trampoline: Option<Function>,
         progress_cb: Option<Function>,
     ) -> Result<WasmOutputDocument, JsValue> {
-        let doc_def: DocumentDefinition = serde_wasm_bindgen::from_value(doc_def_js)
+        let doc_def: DocumentDefinition = bridge::from_js(doc_def_js)
             .map_err(|e| JsValue::from_str(&format!("invalid document definition: {e}")))?;
         let options: CreatePdfOptions = if options_js.is_undefined() || options_js.is_null() {
             CreatePdfOptions::default()

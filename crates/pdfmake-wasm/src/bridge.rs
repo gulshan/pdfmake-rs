@@ -49,10 +49,19 @@ impl JsCallbackResolver {
         if res.is_null() || res.is_undefined() {
             return Ok(None);
         }
-        serde_wasm_bindgen::from_value(res)
+        from_js(res)
             .map(Some)
             .map_err(|e| PdfMakeError::Callback(format!("invalid {what} return: {e}")))
     }
+}
+
+/// Converts a JS value into `T` through `serde_json::Value`: serde errors raised while
+/// deserializing the model (e.g. by untagged enums trying variants) are then cheap Rust
+/// errors instead of JS `Error` objects built by `serde-wasm-bindgen`.
+pub(crate) fn from_js<T: serde::de::DeserializeOwned>(value: JsValue) -> Result<T, String> {
+    let json: serde_json::Value =
+        serde_wasm_bindgen::from_value(value).map_err(|e| e.to_string())?;
+    serde_json::from_value(json).map_err(|e| e.to_string())
 }
 
 fn to_js<P: Serialize + ?Sized>(payload: &P) -> Result<JsValue, PdfMakeError> {

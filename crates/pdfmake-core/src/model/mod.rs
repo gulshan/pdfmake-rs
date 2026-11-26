@@ -100,13 +100,22 @@ pub struct DocumentDefinition {
 }
 
 /// Allows `content` to be a single node or an array of nodes.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ContentInput {
-    // `List` must come first: an array would otherwise match `Single(ContentNode::Array)`
-    // and hide root-level nodes such as `section`.
+    // An array is a `List` (never `Single(ContentNode::Array)`), so root-level nodes such
+    // as `section` stay visible.
     List(Vec<ContentNode>),
     Single(Box<ContentNode>),
+}
+
+impl<'de> Deserialize<'de> for ContentInput {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Ok(match ContentNode::deserialize(deserializer)? {
+            ContentNode::Array(nodes) => Self::List(nodes),
+            node => Self::Single(Box::new(node)),
+        })
+    }
 }
 
 impl Default for ContentInput {
@@ -133,13 +142,68 @@ pub enum DynamicContent {
 }
 
 /// A node in the `pdfmake` content tree.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
 pub enum ContentNode {
     Text(String),
     Number(f64),
     Array(Vec<ContentNode>),
     Object(Box<ContentObject>),
+}
+
+/// Picks the variant from the input type in one pass. A derived untagged `Deserialize` would
+/// buffer every subtree and try the variants in turn, which is slow (each failed attempt
+/// builds an error; with `serde-wasm-bindgen` that is a JS `Error`) and hides the real error
+/// behind "did not match any variant".
+impl<'de> Deserialize<'de> for ContentNode {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        use serde::de::{self, MapAccess, SeqAccess, Visitor};
+
+        struct NodeVisitor;
+
+        impl<'de> Visitor<'de> for NodeVisitor {
+            type Value = ContentNode;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a content node (string, number, array or object)")
+            }
+
+            fn visit_str<E: de::Error>(self, v: &str) -> Result<ContentNode, E> {
+                Ok(ContentNode::Text(v.to_owned()))
+            }
+
+            fn visit_string<E: de::Error>(self, v: String) -> Result<ContentNode, E> {
+                Ok(ContentNode::Text(v))
+            }
+
+            fn visit_i64<E: de::Error>(self, v: i64) -> Result<ContentNode, E> {
+                Ok(ContentNode::Number(v as f64))
+            }
+
+            fn visit_u64<E: de::Error>(self, v: u64) -> Result<ContentNode, E> {
+                Ok(ContentNode::Number(v as f64))
+            }
+
+            fn visit_f64<E: de::Error>(self, v: f64) -> Result<ContentNode, E> {
+                Ok(ContentNode::Number(v))
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<ContentNode, A::Error> {
+                let mut nodes = Vec::with_capacity(seq.size_hint().unwrap_or(0).min(1024));
+                while let Some(node) = seq.next_element()? {
+                    nodes.push(node);
+                }
+                Ok(ContentNode::Array(nodes))
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<ContentNode, A::Error> {
+                ContentObject::deserialize(de::value::MapAccessDeserializer::new(map))
+                    .map(|obj| ContentNode::Object(Box::new(obj)))
+            }
+        }
+
+        deserializer.deserialize_any(NodeVisitor)
+    }
 }
 
 /// Object-form content node supporting text, stacks, columns, lists, tables, media, etc.

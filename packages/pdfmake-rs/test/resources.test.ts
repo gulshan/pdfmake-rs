@@ -1,6 +1,8 @@
+import http from "node:http";
+import type { AddressInfo } from "node:net";
 import { describe, expect, it } from "vitest";
 import { collectResources, collectResourceUrls, isFetchableUrl } from "../src/core/resources.js";
-import { createUrlResolver, registerProtocol, resolveUrl, setConcurrency } from "../src/core/urlResolver.js";
+import { createUrlResolver, fetchUrl, registerProtocol, resolveUrl, setConcurrency } from "../src/core/urlResolver.js";
 
 describe("collectResources", () => {
   it("finds image nodes, the images dictionary and font URLs", () => {
@@ -84,5 +86,79 @@ describe("resolveUrl", () => {
     registerProtocol(resolver, "test", async () => new Uint8Array([1]));
     await expect(resolveUrl(resolver, "test://blocked")).rejects.toThrow(/denied/);
     await expect(resolveUrl(resolver, "test://ok")).resolves.toEqual(new Uint8Array([1]));
+  });
+
+  it("checks the final URL a protocol handler reports", async () => {
+    const resolver = createUrlResolver();
+    resolver.policy = async (url) => !url.includes("internal");
+    registerProtocol(resolver, "test", async (url) => ({
+      buffer: new Uint8Array([7]),
+      url: url.replace("public", "internal"),
+    }));
+    await expect(resolveUrl(resolver, "test://public")).rejects.toMatchObject({ code: "URL_ACCESS_DENIED" });
+    await expect(resolveUrl(resolver, "test://other")).resolves.toEqual(new Uint8Array([7]));
+  });
+
+  it("gives handlers a validator that throws synchronously for a synchronous policy", async () => {
+    const resolver = createUrlResolver();
+    resolver.policy = (url) => !url.includes("internal");
+    let reached = false;
+    registerProtocol(resolver, "test", async (url, _headers, validate) => {
+      validate("test://internal"); // pdfmake-style handlers do not await it
+      reached = true;
+      return { buffer: new Uint8Array([1]), url };
+    });
+    await expect(resolveUrl(resolver, "test://a")).rejects.toMatchObject({ code: "URL_ACCESS_DENIED" });
+    expect(reached).toBe(false);
+  });
+
+  it("rejects handler results without bytes", async () => {
+    const resolver = createUrlResolver();
+    registerProtocol(resolver, "test", async () => ({ url: "test://x" }) as never);
+    await expect(resolveUrl(resolver, "test://x")).rejects.toMatchObject({ code: "DOWNLOAD_FAILED" });
+  });
+});
+
+describe("fetchUrl redirects", () => {
+  /** Local server: `/to/<path>` redirects to `/<path>`; `/loop` redirects to itself. */
+  async function withServer(run: (base: string, hits: string[]) => Promise<void>) {
+    const hits: string[] = [];
+    const server = http.createServer((req, res) => {
+      hits.push(req.url ?? "");
+      if (req.url?.startsWith("/to/")) {
+        res.writeHead(302, { location: req.url.slice(3) }).end();
+      } else if (req.url === "/loop") {
+        res.writeHead(302, { location: "/loop" }).end();
+      } else {
+        res.end(req.url);
+      }
+    });
+    await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+    const { port } = server.address() as AddressInfo;
+    try {
+      await run(`http://127.0.0.1:${port}`, hits);
+    } finally {
+      server.closeAllConnections();
+      await new Promise((r) => server.close(r));
+    }
+  }
+
+  it("checks the access policy before following each redirect", async () => {
+    await withServer(async (base, hits) => {
+      const resolver = createUrlResolver();
+      resolver.policy = (url) => new URL(url).pathname !== "/secret";
+      await expect(resolveUrl(resolver, `${base}/to/secret`)).rejects.toMatchObject({ code: "URL_ACCESS_DENIED" });
+      expect(hits).toEqual(["/to/secret"]);
+
+      const bytes = await resolveUrl(resolver, `${base}/to/public`);
+      expect(new TextDecoder().decode(bytes)).toBe("/public");
+    });
+  });
+
+  it("reports the final URL and gives up on redirect loops", async () => {
+    await withServer(async (base) => {
+      await expect(fetchUrl(`${base}/to/to/page`)).resolves.toMatchObject({ url: `${base}/page` });
+      await expect(fetchUrl(`${base}/loop`)).rejects.toThrow(/too many redirects/);
+    });
   });
 });

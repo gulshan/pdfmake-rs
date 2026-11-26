@@ -138,10 +138,14 @@ several shapes (such as a `header` object) are not checked.
 ## Differences from pdfmake
 
 - Extra API: `initWasm`, `initWasmSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,
-  `getPageCount()`/`pageCount`, the `signal` option, `registerUrlProtocol`,
-  `unregisterUrlProtocol`, `setUrlResourceConcurrency`, font sources as bytes
+  `getPageCount()`/`pageCount`, the `signal` option, font sources as bytes
   (`{ Roboto: { normal: uint8Array } }`), async URL access policies, and the
   `unbreakableOverflow` document setting.
+- `registerUrlProtocol`, `unregisterUrlProtocol` and `setUrlResourceConcurrency` (default 5)
+  follow pdfmake's unreleased API after 0.3.15. Handlers get
+  `(url, headers, validateUrlAccessPolicy, signal)` and return `{ buffer, url }` (the final
+  URL after redirects) or just the bytes. The access policy is checked on every redirect in
+  Node.js and on the final URL in browsers, which hide redirects from `fetch`.
 - Without a `Roboto` family, text without a `font` uses the first registered family (pdfmake
   reports an error).
 - `getStream()` returns a web `ReadableStream` in browsers and a Node.js `Readable` in Node.js

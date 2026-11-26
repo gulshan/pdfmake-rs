@@ -40,12 +40,30 @@ export type PdfCreateOptions = CreatePdfOptions;
 /** Decides whether a URL may be downloaded. pdfmake-rs also accepts async policies. */
 export type UrlAccessPolicy = (url: string) => boolean | Promise<boolean>;
 
-/** Downloads one URL; registered per protocol with `registerUrlProtocol`. */
+/**
+ * Throws (or rejects, for an async policy) when the URL access policy denies `url`. Protocol
+ * handlers call it before following each redirect.
+ */
+export type ValidateUrlAccessPolicy = (url: string) => void | Promise<void>;
+
+/** What a protocol handler downloaded: the bytes and the final URL after any redirects. */
+export interface UrlProtocolResult {
+  buffer: ArrayBuffer | Uint8Array;
+  url: string;
+}
+
+/**
+ * Downloads one URL; registered per protocol with `registerUrlProtocol`. Same signature as
+ * pdfmake's (after 0.3.15), plus `signal`. The access policy is checked on `url` before the
+ * call and on the returned `url` after it; a handler that follows redirects itself must call
+ * `validateUrlAccessPolicy` on each one. Returning bare bytes means no redirect.
+ */
 export type UrlProtocolHandler = (
   url: string,
-  headers?: Record<string, string>,
+  headers: Record<string, string>,
+  validateUrlAccessPolicy: ValidateUrlAccessPolicy,
   signal?: AbortSignal,
-) => Promise<Uint8Array>;
+) => Promise<UrlProtocolResult | ArrayBuffer | Uint8Array>;
 
 /** Source of the `.wasm` binary: bytes, a compiled module, a URL or a `fetch` response. */
 export type WasmSource = BufferSource | WebAssembly.Module | URL | string | Response | Promise<Response>;
@@ -82,11 +100,11 @@ export interface PdfMakeConfig {
   setUrlResourceCaching(enabled: boolean): void;
   /** Forgets downloaded URLs kept by `setUrlResourceCaching(true)`. */
   clearUrlResourceCache(): void;
-  /** pdfmake-rs extension: downloads URLs of `protocol` with `handler` (default: `fetch`). */
+  /** Downloads URLs of `protocol` with `handler` (default: `fetch`); pdfmake after 0.3.15. */
   registerUrlProtocol(protocol: string, handler?: UrlProtocolHandler): void;
-  /** pdfmake-rs extension. */
+  /** pdfmake after 0.3.15. */
   unregisterUrlProtocol(protocol: string): void;
-  /** pdfmake-rs extension: maximum parallel downloads per document (default 4). */
+  /** Maximum parallel downloads per document (default 5); pdfmake after 0.3.15. */
   setUrlResourceConcurrency(limit: number): void;
 
   /**

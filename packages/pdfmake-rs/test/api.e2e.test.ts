@@ -39,7 +39,7 @@ describe.skipIf(!built)("api extras", async () => {
     let finish = () => {};
     pdfMake.registerUrlProtocol(
       "test",
-      (_url, _headers, signal) =>
+      (_url, _headers, _validate, signal) =>
         new Promise((resolve, reject) => {
           finish = () => resolve(PNG_1X1);
           signal?.addEventListener("abort", () => {

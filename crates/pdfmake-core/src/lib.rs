@@ -17,7 +17,8 @@ pub use callbacks::{CallbackResolver, NoopCallbackResolver, PageBreakContext, Ta
 pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontStyle};
 pub use model::{
     Alignment, CallbackId, Color, ContentInput, ContentNode, ContentObject, DocumentDefinition,
-    DocumentInfo, DynamicContent, PageBreak, PageMargins, PageOrientation, PageSize, Style,
+    DocumentInfo, DynamicContent, PageBreak, PageMargins, PageOrientation, PageSize, Section,
+    Style, UnbreakableOverflowPolicy,
 };
 pub use table_layouts::{builtin_table_layouts, TableLayout};
 pub use vfs::VirtualFileSystem;
@@ -133,6 +134,11 @@ impl PdfMake {
     /// Clears all registered font families.
     pub fn clear_fonts(&mut self) {
         self.fonts.clear();
+    }
+
+    /// Returns a reference to the font registry.
+    pub fn fonts(&self) -> &FontRegistry {
+        &self.fonts
     }
 
     /// Registers a custom table layout.

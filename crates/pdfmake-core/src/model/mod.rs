@@ -13,12 +13,43 @@ pub struct CallbackRef {
     pub cb_id: u32,
 }
 
+/// Policy when an `unbreakable` block exceeds a single page's available height.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum UnbreakableOverflowPolicy {
+    #[default]
+    AllowBreak,
+    Error,
+}
+
+/// A document section with optional per-section page geometry and headers/footers.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Section {
+    #[serde(default)]
+    pub content: ContentInput,
+    #[serde(default)]
+    pub page_size: Option<PageSizeSpec>,
+    #[serde(default)]
+    pub page_orientation: Option<PageOrientation>,
+    #[serde(default)]
+    pub page_margins: Option<PageMarginsSpec>,
+    #[serde(default)]
+    pub header: Option<DynamicContent>,
+    #[serde(default)]
+    pub footer: Option<DynamicContent>,
+    #[serde(default)]
+    pub background: Option<DynamicContent>,
+}
+
 /// Top-level `pdfmake` document definition.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentDefinition {
     #[serde(default)]
     pub content: ContentInput,
+    #[serde(default)]
+    pub sections: Option<Vec<Section>>,
     #[serde(default)]
     pub styles: Option<HashMap<String, Style>>,
     #[serde(default)]
@@ -45,6 +76,8 @@ pub struct DocumentDefinition {
     pub permissions: Option<PdfPermissions>,
     #[serde(default)]
     pub compress: Option<bool>,
+    #[serde(default)]
+    pub unbreakable_overflow: Option<UnbreakableOverflowPolicy>,
 }
 
 /// Allows `content` to be a single node or an array of nodes.
@@ -111,6 +144,16 @@ pub struct ContentObject {
     #[serde(default)]
     pub height: Option<Dimension>,
     #[serde(default)]
+    pub column_gap: Option<f32>,
+    #[serde(default, rename = "type")]
+    pub list_type: Option<String>,
+    #[serde(default)]
+    pub marker_color: Option<String>,
+    #[serde(default)]
+    pub start: Option<i32>,
+    #[serde(default)]
+    pub reversed: Option<bool>,
+    #[serde(default)]
     pub page_break: Option<PageBreak>,
     #[serde(default)]
     pub page_orientation: Option<PageOrientation>,
@@ -146,6 +189,10 @@ pub struct ContentObject {
     pub opacity: Option<f32>,
     #[serde(default)]
     pub decoration: Option<String>,
+    #[serde(default)]
+    pub leading_indent: Option<f32>,
+    #[serde(default)]
+    pub preserve_leading_spaces: Option<bool>,
 }
 
 /// Dimension value (`number`, `"*"`, `"auto"`, or percentage).

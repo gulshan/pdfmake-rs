@@ -13,6 +13,9 @@ serde.workspace = true
 thiserror.workspace = true
 pdf-writer.workspace = true
 ttf-parser.workspace = true
+rustybuzz.workspace = true
+unicode-linebreak.workspace = true
+unicode-bidi.workspace = true
 base64.workspace = true
 miniz_oxide.workspace = true
 

@@ -1200,9 +1200,7 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
             if self.overflow_policy == UnbreakableOverflowPolicy::Error {
-                return Err(PdfMakeError::InvalidDocument(
-                    "unbreakable block exceeds single page height".to_string(),
-                ));
+                return Err(PdfMakeError::UnbreakableOverflow);
             }
         }
         Ok(())

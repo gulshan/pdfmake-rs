@@ -1,4 +1,5 @@
 // pdfmake-rs engine state and the operations on it, shared by all entry points.
+import { PdfMakeError, fromWasmError } from "./errors.js";
 import type {
   CreatePdfOptions,
   CustomTableLayout,
@@ -12,6 +13,7 @@ import { extractCallbacks } from "./callbackMap.js";
 import { collectResources, type ResourceRefs } from "./resources.js";
 import { createUrlResolver, resolveUrl, type UrlResolver } from "./urlResolver.js";
 import { decodeVirtualFile } from "./vfs.js";
+import { reportUnknownProperties } from "./strict.js";
 import { WasmPdfMake } from "./wasm.js";
 
 /** A file the engine loaded for documents (a download or a local file), with its users. */
@@ -275,7 +277,8 @@ export function requireUrls(engine: Engine, refs: ResourceRefs, held: string[]):
     }
   }
   if (missing.length > 0) {
-    throw new Error(
+    throw new PdfMakeError(
+      "SYNC_DOWNLOAD",
       `The sync API cannot download URLs; add these files with addVirtualFileSystem() or use the async API: ${missing.join(", ")}`,
     );
   }
@@ -296,7 +299,9 @@ export interface Job {
   doc: unknown;
   tableLayouts: Record<string, unknown>;
   invokeCallback: (id: number, payload: unknown) => unknown;
+  callbackError: () => unknown;
   progressCallback: ProgressCallback | null;
+  strict: boolean | "warn";
   resources: ResourceRefs;
 }
 
@@ -326,15 +331,15 @@ export function dispose(engine: Engine): void {
 /** Validates arguments like pdfmake does (synchronously, in `createPdf`). */
 export function validateArguments(docDefinition: unknown, options: unknown): void {
   if (!isObject(docDefinition)) {
-    throw new Error("Parameter 'docDefinition' has an invalid type. Object expected.");
+    throw new PdfMakeError("INVALID_ARGUMENT", "Parameter 'docDefinition' has an invalid type. Object expected.");
   }
   if (options !== undefined && !isObject(options)) {
-    throw new Error("Parameter 'options' has an invalid type. Object expected.");
+    throw new PdfMakeError("INVALID_ARGUMENT", "Parameter 'options' has an invalid type. Object expected.");
   }
 }
 
 export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Job {
-  const { sanitized, sanitizedTableLayouts, invokeCallback } = extractCallbacks(docDefinition, {
+  const { sanitized, sanitizedTableLayouts, invokeCallback, callbackError } = extractCallbacks(docDefinition, {
     ...engine.tableLayouts,
     ...options?.tableLayouts,
   });
@@ -342,14 +347,16 @@ export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, opt
     doc: sanitized,
     tableLayouts: sanitizedTableLayouts,
     invokeCallback,
+    callbackError,
     progressCallback: options?.progressCallback ?? engine.progressCallback,
+    strict: options?.strict ?? false,
     resources: collectResources(sanitized, engine.fontFiles),
   };
 }
 
 function instance(engine: Engine): WasmPdfMake {
   if (engine.disposed) {
-    throw new Error("This pdfmake instance has been disposed");
+    throw new PdfMakeError("DISPOSED", "This pdfmake instance has been disposed");
   }
   engine.instance ??= new WasmPdfMake();
   for (const [name, bytes] of engine.pending) {
@@ -365,13 +372,26 @@ function instance(engine: Engine): WasmPdfMake {
       delete fonts[family];
     }
   }
-  const families = Object.keys(fonts).join(" ");
+  const families = Object.keys(fonts).join("\u0000");
   if (engine.fontsChanged || families !== engine.sentFamilies) {
     engine.instance.setFonts(fonts);
     engine.fontsChanged = false;
     engine.sentFamilies = families;
   }
   return engine.instance;
+}
+
+/** `strict` option: reports properties the engine ignores (before any download). */
+export function checkProperties(engine: Engine, job: Job): void {
+  if (job.strict) {
+    let paths: string[];
+    try {
+      paths = instance(engine).findUnknownProperties(job.doc);
+    } catch (error) {
+      throw fromWasmError(error);
+    }
+    reportUnknownProperties(paths, job.strict);
+  }
 }
 
 /** Renders a prepared document; the WebAssembly module must be loaded. */
@@ -386,7 +406,12 @@ export function render(engine: Engine, job: Job, openActionAsPrint: boolean): Re
       job.progressCallback,
     );
   } catch (error) {
-    throw error instanceof Error ? error : new Error(String(error));
+    const thrown = job.callbackError();
+    if (thrown !== undefined) {
+      const message = thrown instanceof Error ? thrown.message : String(thrown);
+      throw new PdfMakeError("CALLBACK_ERROR", `A document callback threw: ${message}`, { cause: thrown });
+    }
+    throw fromWasmError(error);
   }
   try {
     return { bytes: output.bytes(), pageCount: output.pageCount };

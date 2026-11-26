@@ -1,17 +1,20 @@
 // Browser entry, sync API: `import pdfMake from "pdfmake-rs/sync"`.
 import type { OutputDocumentBrowserSync, PdfMakeBrowserSync } from "./types/index.js";
 import { configApi, generateSync } from "./core/api.js";
+import { PdfMakeError } from "./core/errors.js";
 import { downloadPdf, openWindow, showPdf } from "./core/browser.js";
 import { PDFMAKE_BROWSER_FONTS, createEngine, validateArguments } from "./core/engine.js";
 import { once, toBase64, toBlob, toDataUrl } from "./core/output.js";
 import { isWasmLoaded, loadWasm, loadWasmSync } from "./core/wasm.js";
 
 export type * from "./types/index.js";
+export { PdfMakeError } from "./core/errors.js";
 export { downloadPdf, openPdf } from "./core/browser.js";
 
 function requireWasm(): void {
   if (!isWasmLoaded()) {
-    throw new Error(
+    throw new PdfMakeError(
+      "WASM_NOT_LOADED",
       "pdfmake-rs/sync: the WebAssembly module is not loaded; call `await pdfMake.initWasm()` or `pdfMake.initWasmSync(bytes)` first",
     );
   }

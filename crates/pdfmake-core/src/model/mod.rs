@@ -846,3 +846,37 @@ impl Color {
         }
     }
 }
+
+/// Deserializes a document definition and returns the paths of the properties the model does
+/// not know (`content[2].qr`, `styles.header.fontSze`), in the order the deserializer visits
+/// them (key order for `serde_json` values). Properties inside
+/// values that can take several shapes (such as `header` objects) are not reported.
+pub fn unknown_properties<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<String>, D::Error> {
+    let mut found = Vec::new();
+    serde_ignored::deserialize::<_, _, DocumentDefinition>(deserializer, |path| {
+        found.push(property_path(&path));
+    })?;
+    Ok(found)
+}
+
+/// JavaScript-style path: `a.b[2].c`.
+fn property_path(path: &serde_ignored::Path<'_>) -> String {
+    use serde_ignored::Path;
+    match path {
+        Path::Root => String::new(),
+        Path::Seq { parent, index } => format!("{}[{index}]", property_path(parent)),
+        Path::Map { parent, key } => {
+            let parent = property_path(parent);
+            if parent.is_empty() {
+                key.clone()
+            } else {
+                format!("{parent}.{key}")
+            }
+        }
+        Path::Some { parent }
+        | Path::NewtypeStruct { parent }
+        | Path::NewtypeVariant { parent } => property_path(parent),
+    }
+}

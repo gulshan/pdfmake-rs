@@ -52,6 +52,25 @@ pub enum PdfMakeError {
     InvalidImage(String),
     #[error("encryption error: {0}")]
     Encryption(String),
+    #[error("unbreakable block exceeds single page height")]
+    UnbreakableOverflow,
+}
+
+impl PdfMakeError {
+    /// Stable machine-readable code (`PdfMakeError.code` in JavaScript).
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::FontNotFound(_) => "FONT_NOT_FOUND",
+            Self::VfsFileNotFound(_) => "FILE_NOT_FOUND",
+            Self::InvalidFont(_) => "INVALID_FONT",
+            Self::InvalidDocument(_) => "INVALID_DOCUMENT",
+            Self::Callback(_) => "CALLBACK_ERROR",
+            Self::Render(_) => "RENDER_ERROR",
+            Self::InvalidImage(_) => "INVALID_IMAGE",
+            Self::Encryption(_) => "ENCRYPTION_ERROR",
+            Self::UnbreakableOverflow => "UNBREAKABLE_OVERFLOW",
+        }
+    }
 }
 
 /// Options passed to `PdfMake::create_pdf`.

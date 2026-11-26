@@ -1,3 +1,4 @@
+import { PdfMakeError } from "./errors.js";
 import type { UrlAccessPolicy, UrlProtocolHandler } from "../types/index.js";
 
 /** Downloads remote resources with an access policy, per-protocol handlers and a parallel limit. */
@@ -49,10 +50,19 @@ export async function resolveUrl(
   resolver.active++;
   try {
     if (resolver.policy && !(await resolver.policy(url))) {
-      throw new Error(`URL access denied by policy: ${url}`);
+      throw new PdfMakeError("URL_ACCESS_DENIED", `URL access denied by policy: ${url}`);
     }
     const handler = resolver.protocols.get(url.split(":")[0]?.toLowerCase() ?? "") ?? fetchUrl;
-    return await handler(url, headers, signal);
+    try {
+      return await handler(url, headers, signal);
+    } catch (error) {
+      // Aborts keep the signal's reason; other failures become DOWNLOAD_FAILED.
+      if (signal?.aborted || error instanceof PdfMakeError) {
+        throw error;
+      }
+      const message = error instanceof Error ? error.message : String(error);
+      throw new PdfMakeError("DOWNLOAD_FAILED", `Failed to fetch resource ${url}: ${message}`, { cause: error });
+    }
   } finally {
     resolver.active--;
     resolver.waiting.shift()?.();
@@ -67,7 +77,10 @@ export async function fetchUrl(
 ): Promise<Uint8Array> {
   const response = await fetch(url, { headers, signal });
   if (!response.ok) {
-    throw new Error(`Failed to fetch resource ${url}: ${response.status} ${response.statusText}`);
+    throw new PdfMakeError(
+      "DOWNLOAD_FAILED",
+      `Failed to fetch resource ${url}: ${response.status} ${response.statusText}`,
+    );
   }
   return new Uint8Array(await response.arrayBuffer());
 }

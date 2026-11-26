@@ -2,6 +2,7 @@
 // instance shares it, so loading happens at most once.
 import init, { initSync, WasmPdfMake } from "../wasm/pdfmake_wasm.js";
 import type { WasmSource, WasmSyncSource } from "../types/index.js";
+import { PdfMakeError } from "./errors.js";
 
 export { WasmPdfMake };
 
@@ -40,7 +41,10 @@ export function loadWasmSync(source: WasmSyncSource): void {
     return;
   }
   if (loading) {
-    throw new Error("The WebAssembly module is still loading asynchronously; await initWasm() first");
+    throw new PdfMakeError(
+      "WASM_NOT_LOADED",
+      "The WebAssembly module is still loading asynchronously; await initWasm() first",
+    );
   }
   initSync({ module: source });
   loaded = true;

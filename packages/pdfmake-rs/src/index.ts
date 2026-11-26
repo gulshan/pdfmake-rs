@@ -7,6 +7,7 @@ import { once, toBase64, toBlob, toDataUrl, toReadableStream } from "./core/outp
 import { loadWasm } from "./core/wasm.js";
 
 export type * from "./types/index.js";
+export { PdfMakeError } from "./core/errors.js";
 export { downloadPdf, openPdf } from "./core/browser.js";
 
 /** Creates an independent pdfmake instance with its own fonts, files and settings. */

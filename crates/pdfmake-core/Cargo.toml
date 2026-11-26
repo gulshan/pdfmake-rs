@@ -16,6 +16,7 @@ svg = ["dep:svg2pdf"]
 
 [dependencies]
 serde.workspace = true
+serde_ignored.workspace = true
 thiserror.workspace = true
 pdf-writer.workspace = true
 ttf-parser.workspace = true

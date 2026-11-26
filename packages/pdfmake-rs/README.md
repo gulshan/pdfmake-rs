@@ -108,6 +108,33 @@ interrupted.
 
 The browser builds also export `downloadPdf(bytes, name)` and `openPdf(bytes, win)`.
 
+### Errors and strict mode
+
+Errors from configuring pdfmake-rs and generating documents are `PdfMakeError`s (exported by every
+entry point) with a `code`, and the underlying error as `cause` where there is one. Failures to
+load the `.wasm` file and a blocked popup in `open()`/`print()` stay plain errors.
+
+| Code                                                | When                                                                               |
+| --------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `FONT_NOT_FOUND`, `FILE_NOT_FOUND`                  | a font family, or a font/image file in the VFS, is missing                         |
+| `INVALID_FONT`, `INVALID_IMAGE`, `INVALID_DOCUMENT` | unreadable font or image data, malformed document                                  |
+| `UNBREAKABLE_OVERFLOW`                              | an `unbreakable` block is taller than a page (with `unbreakableOverflow: "error"`) |
+| `RENDER_ERROR`, `ENCRYPTION_ERROR`                  | failures while writing the PDF                                                     |
+| `CALLBACK_ERROR`                                    | a document callback threw (`cause`: what it threw)                                 |
+| `URL_ACCESS_DENIED`, `LOCAL_ACCESS_DENIED`          | an access policy refused a URL or a local file                                     |
+| `DOWNLOAD_FAILED`                                   | a URL could not be downloaded (`cause`: the network or handler error)              |
+| `SYNC_DOWNLOAD`                                     | the sync API needs a URL that is not in the VFS                                    |
+| `WASM_NOT_LOADED`, `DISPOSED`, `INVALID_ARGUMENT`   | API misuse                                                                         |
+| `UNKNOWN_PROPERTIES`                                | the `strict` option found ignored properties                                       |
+
+Cancelling with a `signal` rejects with the signal's reason instead.
+
+`createPdf(doc, { strict: true })` rejects before rendering when the document has properties the
+engine ignores; `error.properties` lists each with its path and whether it is `unsupported` (a
+pdfmake feature not rendered yet, such as `qr` or `link`) or `unknown` (often a typo, such as
+`colour`). `strict: "warn"` logs them and renders anyway. Properties inside values that can take
+several shapes (such as a `header` object) are not checked.
+
 ## Differences from pdfmake
 
 - Extra API: `initWasm`, `initWasmSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,

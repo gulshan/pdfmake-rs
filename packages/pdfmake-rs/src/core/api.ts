@@ -1,5 +1,6 @@
 // The pdfmake-compatible API object, built from engine functions. Each entry point adds
 // `createPdf` (and its own extras) to what `configApi` returns.
+import { PdfMakeError } from "./errors.js";
 import type {
   CreatePdfOptions,
   PdfMakeConfig,
@@ -58,13 +59,16 @@ export function configApi(engine: Engine, initWasm: (source?: WasmSource) => Pro
     },
     setUrlAccessPolicy(policy) {
       if (policy != null && typeof policy !== "function") {
-        throw new Error("Parameter 'callback' has an invalid type. Function or undefined expected.");
+        throw new PdfMakeError(
+          "INVALID_ARGUMENT",
+          "Parameter 'callback' has an invalid type. Function or undefined expected.",
+        );
       }
       engine.resolver.policy = policy ?? null;
     },
     setUrlResourceCaching(enabled) {
       if (typeof enabled !== "boolean") {
-        throw new Error("Parameter 'enabled' has an invalid type. Boolean expected.");
+        throw new PdfMakeError("INVALID_ARGUMENT", "Parameter 'enabled' has an invalid type. Boolean expected.");
       }
       engine.urlCaching = enabled;
       if (!enabled) {
@@ -100,6 +104,7 @@ export async function generate(
   const job = engines.prepare(engine, docDefinition, options);
   const held: string[] = [];
   try {
+    engines.checkProperties(engine, job);
     loadLocalFiles?.(engine, job.resources, held);
     await engines.downloadUrls(engine, job.resources, held, signal);
     signal?.throwIfAborted();
@@ -123,6 +128,7 @@ export function generateSync(
   const job = engines.prepare(engine, docDefinition, options);
   const held: string[] = [];
   try {
+    engines.checkProperties(engine, job);
     loadLocalFiles?.(engine, job.resources, held);
     engines.requireUrls(engine, job.resources, held);
     return engines.render(engine, job, openActionAsPrint);

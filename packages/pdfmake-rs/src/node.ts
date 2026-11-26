@@ -10,6 +10,7 @@ import { once, toBlob, toDataUrl } from "./core/output.js";
 import { loadWasm } from "./core/wasm.js";
 
 export type * from "./types/index.js";
+export { PdfMakeError } from "./core/errors.js";
 export type * from "./types/node.js";
 
 /** The `.wasm` file shipped next to this module. */

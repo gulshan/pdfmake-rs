@@ -41,6 +41,8 @@ export interface ExtractedCallbacks {
   sanitized: unknown;
   sanitizedTableLayouts: Record<string, unknown>;
   invokeCallback: (cbId: number, payload: unknown) => unknown;
+  /** The first error a callback threw (`undefined`: none). */
+  callbackError: () => unknown;
 }
 
 /**
@@ -133,7 +135,17 @@ export function extractCallbacks(docDefinition: unknown, tableLayouts?: Record<s
   const sanitized = visit(docDefinition);
   const sanitizedTableLayouts = (tableLayouts ? visit(tableLayouts) : {}) as Record<string, unknown>;
 
+  let thrown: { error: unknown } | undefined;
   const invokeCallback = (cbId: number, payload: unknown): unknown => {
+    try {
+      return dispatch(cbId, payload);
+    } catch (error) {
+      thrown ??= { error };
+      throw error;
+    }
+  };
+
+  const dispatch = (cbId: number, payload: unknown): unknown => {
     const fn = callbacks.get(cbId);
     if (!fn) {
       return undefined;
@@ -154,5 +166,5 @@ export function extractCallbacks(docDefinition: unknown, tableLayouts?: Record<s
     }
   };
 
-  return { sanitized, sanitizedTableLayouts, invokeCallback };
+  return { sanitized, sanitizedTableLayouts, invokeCallback, callbackError: () => thrown?.error };
 }

@@ -1,4 +1,5 @@
 // Node.js only: reads font and image paths from disk, like pdfmake on the server.
+import { PdfMakeError } from "./errors.js";
 import { readFileSync, statSync } from "node:fs";
 import type { Engine } from "./engine.js";
 import { needsLocalFile, trackLoaded, writeFile } from "./engine.js";
@@ -27,7 +28,7 @@ export function loadLocalFiles(engine: Engine, resources: ResourceRefs, held: st
         "No local access policy defined. Consider using setLocalAccessPolicy() to restrict local file system access.",
       );
     } else if (!engine.localAccessPolicy(path)) {
-      throw new Error(`Local file access denied by policy: ${path}`);
+      throw new PdfMakeError("LOCAL_ACCESS_DENIED", `Local file access denied by policy: ${path}`);
     }
     writeFile(engine, path, readFileSync(path));
     trackLoaded(engine, path, false, held);
@@ -47,7 +48,10 @@ export function warnOnce(): (key: string, message: string) => void {
 
 export function setLocalAccessPolicy(engine: Engine, policy: ((path: string) => boolean) | null | undefined): void {
   if (policy != null && typeof policy !== "function") {
-    throw new Error("Parameter 'callback' has an invalid type. Function or undefined expected.");
+    throw new PdfMakeError(
+      "INVALID_ARGUMENT",
+      "Parameter 'callback' has an invalid type. Function or undefined expected.",
+    );
   }
   engine.localAccessPolicy = policy ?? null;
 }

@@ -6,6 +6,13 @@ use wasm_bindgen::prelude::*;
 
 use crate::bridge::JsCallbackResolver;
 
+/// A JS `Error` with a `code` property (see `PdfMakeError::code`).
+fn js_error(code: &str, message: impl std::fmt::Display) -> JsValue {
+    let error = js_sys::Error::new(&message.to_string());
+    let _ = js_sys::Reflect::set(&error, &JsValue::from_str("code"), &JsValue::from_str(code));
+    error.into()
+}
+
 /// Generated PDF output exposed to JavaScript.
 #[wasm_bindgen]
 pub struct WasmOutputDocument {
@@ -83,7 +90,7 @@ impl WasmPdfMake {
     #[wasm_bindgen(js_name = addFonts)]
     pub fn add_fonts(&mut self, fonts_js: JsValue) -> Result<(), JsValue> {
         let fonts: bridge::OrderedMap<FontFamily> = serde_wasm_bindgen::from_value(fonts_js)
-            .map_err(|e| JsValue::from_str(&format!("invalid fonts map: {e}")))?;
+            .map_err(|e| js_error("INVALID_ARGUMENT", format!("invalid fonts map: {e}")))?;
         self.core.add_fonts(fonts.0);
         Ok(())
     }
@@ -92,7 +99,7 @@ impl WasmPdfMake {
     #[wasm_bindgen(js_name = setFonts)]
     pub fn set_fonts(&mut self, fonts_js: JsValue) -> Result<(), JsValue> {
         let fonts: bridge::OrderedMap<FontFamily> = serde_wasm_bindgen::from_value(fonts_js)
-            .map_err(|e| JsValue::from_str(&format!("invalid fonts map: {e}")))?;
+            .map_err(|e| js_error("INVALID_ARGUMENT", format!("invalid fonts map: {e}")))?;
         self.core.set_fonts(fonts.0);
         Ok(())
     }
@@ -101,6 +108,23 @@ impl WasmPdfMake {
     #[wasm_bindgen(js_name = clearFonts)]
     pub fn clear_fonts(&mut self) {
         self.core.clear_fonts();
+    }
+
+    /// Paths of the properties of a JS `DocumentDefinition` that the engine does not know.
+    #[wasm_bindgen(js_name = findUnknownProperties)]
+    pub fn find_unknown_properties(&self, doc_def_js: JsValue) -> Result<Vec<String>, JsValue> {
+        let json: serde_json::Value = serde_wasm_bindgen::from_value(doc_def_js).map_err(|e| {
+            js_error(
+                "INVALID_DOCUMENT",
+                format!("invalid document definition: {e}"),
+            )
+        })?;
+        pdfmake_core::model::unknown_properties(json).map_err(|e| {
+            js_error(
+                "INVALID_DOCUMENT",
+                format!("invalid document definition: {e}"),
+            )
+        })
     }
 
     /// Generates a PDF document from a JS `DocumentDefinition`.
@@ -112,19 +136,23 @@ impl WasmPdfMake {
         trampoline: Option<Function>,
         progress_cb: Option<Function>,
     ) -> Result<WasmOutputDocument, JsValue> {
-        let doc_def: DocumentDefinition = bridge::from_js(doc_def_js)
-            .map_err(|e| JsValue::from_str(&format!("invalid document definition: {e}")))?;
+        let doc_def: DocumentDefinition = bridge::from_js(doc_def_js).map_err(|e| {
+            js_error(
+                "INVALID_DOCUMENT",
+                format!("invalid document definition: {e}"),
+            )
+        })?;
         let options: CreatePdfOptions = if options_js.is_undefined() || options_js.is_null() {
             CreatePdfOptions::default()
         } else {
             serde_wasm_bindgen::from_value(options_js)
-                .map_err(|e| JsValue::from_str(&format!("invalid options: {e}")))?
+                .map_err(|e| js_error("INVALID_ARGUMENT", format!("invalid options: {e}")))?
         };
         let resolver = JsCallbackResolver::new(trampoline, progress_cb);
         let out = self
             .core
             .create_pdf(&doc_def, &options, &resolver)
-            .map_err(|e| JsValue::from_str(&e.to_string()))?;
+            .map_err(|e| js_error(e.code(), &e))?;
         Ok(WasmOutputDocument { inner: out })
     }
 }

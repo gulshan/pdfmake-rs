@@ -1,3 +1,4 @@
+import { PdfMakeError } from "./errors.js";
 import type { TVirtualFile } from "../types/index.js";
 
 function decodeBase64(text: string): Uint8Array {
@@ -39,7 +40,7 @@ export function decodeText(text: string, encoding = "base64"): Uint8Array {
     case "hex":
       return decodeHex(text);
     default:
-      throw new Error(`Unsupported VFS encoding '${encoding}'`);
+      throw new PdfMakeError("INVALID_ARGUMENT", `Unsupported VFS encoding '${encoding}'`);
   }
 }
 

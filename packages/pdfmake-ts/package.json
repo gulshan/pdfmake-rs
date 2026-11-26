@@ -1,0 +1,31 @@
+{
+  "name": "pdfmake",
+  "version": "0.1.0",
+  "description": "Drop-in pdfmake browser replacement powered by Rust + WebAssembly",
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build:wasm": "wasm-pack build ../../crates/pdfmake-wasm --target web --out-dir ../../packages/pdfmake-ts/src/wasm",
+    "build": "tsc",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@types/pdfmake": "^0.3.0"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  },
+  "pnpm": {
+    "onlyBuiltDependencies": [
+      "esbuild"
+    ]
+  }
+}

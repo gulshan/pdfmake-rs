@@ -1,0 +1,200 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+use ttf_parser::Face;
+
+use crate::vfs::VirtualFileSystem;
+use crate::PdfMakeError;
+
+/// A font family mapping style variants to VFS file names (or paths).
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FontFamily {
+    #[serde(default)]
+    pub normal: Option<String>,
+    #[serde(default)]
+    pub bold: Option<String>,
+    #[serde(default)]
+    pub italics: Option<String>,
+    #[serde(default)]
+    pub bolditalics: Option<String>,
+}
+
+impl FontFamily {
+    /// Creates a `FontFamily` with only a `normal` variant.
+    pub fn from_normal(normal: impl Into<String>) -> Self {
+        Self {
+            normal: Some(normal.into()),
+            ..Default::default()
+        }
+    }
+
+    /// Resolves the VFS file name for the requested style, falling back to `normal`.
+    pub fn resolve(&self, style: FontStyle) -> Option<&str> {
+        match style {
+            FontStyle::Normal => self.normal.as_deref(),
+            FontStyle::Bold => self.bold.as_deref().or(self.normal.as_deref()),
+            FontStyle::Italics => self.italics.as_deref().or(self.normal.as_deref()),
+            FontStyle::BoldItalics => self
+                .bolditalics
+                .as_deref()
+                .or(self.bold.as_deref())
+                .or(self.italics.as_deref())
+                .or(self.normal.as_deref()),
+        }
+    }
+}
+
+/// Font weight/slant style selector.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
+pub enum FontStyle {
+    #[default]
+    Normal,
+    Bold,
+    Italics,
+    BoldItalics,
+}
+
+impl FontStyle {
+    /// Constructs a `FontStyle` from `bold` and `italics` flags.
+    pub fn from_flags(bold: bool, italics: bool) -> Self {
+        match (bold, italics) {
+            (false, false) => Self::Normal,
+            (true, false) => Self::Bold,
+            (false, true) => Self::Italics,
+            (true, true) => Self::BoldItalics,
+        }
+    }
+}
+
+/// Parsed OpenType/TrueType font metrics used for layout and PDF font descriptors.
+#[derive(Debug, Clone)]
+pub struct FontMetrics {
+    pub units_per_em: u16,
+    pub ascender: i16,
+    pub descender: i16,
+    pub line_gap: i16,
+    pub cap_height: i16,
+    pub bbox: [i16; 4],
+    pub italic_angle: f32,
+    pub postscript_name: String,
+}
+
+impl FontMetrics {
+    /// Parses metrics from raw TTF/OTF bytes using `ttf-parser`.
+    pub fn parse(bytes: &[u8]) -> Result<Self, PdfMakeError> {
+        let face = Face::parse(bytes, 0)
+            .map_err(|e| PdfMakeError::InvalidFont(format!("failed to parse font: {e}")))?;
+
+        let bbox = face.global_bounding_box();
+        let cap_height = face.capital_height().unwrap_or(face.ascender());
+        let postscript_name = face
+            .names()
+            .into_iter()
+            .find(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME)
+            .and_then(|n| n.to_string())
+            .unwrap_or_else(|| "CustomFont".to_string());
+
+        Ok(Self {
+            units_per_em: face.units_per_em(),
+            ascender: face.ascender(),
+            descender: face.descender(),
+            line_gap: face.line_gap(),
+            cap_height,
+            bbox: [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max],
+            italic_angle: face.italic_angle(),
+            postscript_name,
+        })
+    }
+
+    /// Returns the line height in PDF points for a given `font_size` and `line_height` multiplier.
+    pub fn line_height_pt(&self, font_size: f32, line_height: f32) -> f32 {
+        let upem = self.units_per_em.max(1) as f32;
+        let natural = (self.ascender - self.descender + self.line_gap) as f32 / upem * font_size;
+        natural * line_height
+    }
+
+    /// Returns the ascender in PDF points for a given `font_size`.
+    pub fn ascender_pt(&self, font_size: f32) -> f32 {
+        let upem = self.units_per_em.max(1) as f32;
+        self.ascender as f32 / upem * font_size
+    }
+}
+
+/// Measures the horizontal advance width of `text` in PDF points for raw font bytes.
+pub fn measure_text_width(bytes: &[u8], text: &str, font_size: f32) -> Result<f32, PdfMakeError> {
+    let face = Face::parse(bytes, 0)
+        .map_err(|e| PdfMakeError::InvalidFont(format!("failed to parse font: {e}")))?;
+    let upem = face.units_per_em().max(1) as f32;
+    let scale = font_size / upem;
+
+    let mut total_units: i32 = 0;
+    for ch in text.chars() {
+        if let Some(gid) = face.glyph_index(ch) {
+            let adv = face.glyph_hor_advance(gid).unwrap_or(0) as i32;
+            total_units += adv;
+        }
+    }
+    Ok(total_units as f32 * scale)
+}
+
+/// Registry mapping font family names to their `FontFamily` definitions.
+#[derive(Debug, Clone, Default)]
+pub struct FontRegistry {
+    families: HashMap<String, FontFamily>,
+}
+
+impl FontRegistry {
+    /// Creates an empty font registry.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Adds or replaces font families in the registry.
+    pub fn add_fonts(&mut self, fonts: HashMap<String, FontFamily>) {
+        self.families.extend(fonts);
+    }
+
+    /// Replaces all registered font families.
+    pub fn set_fonts(&mut self, fonts: HashMap<String, FontFamily>) {
+        self.families = fonts;
+    }
+
+    /// Removes all registered font families.
+    pub fn clear(&mut self) {
+        self.families.clear();
+    }
+
+    /// Returns a font family by name.
+    pub fn get(&self, name: &str) -> Option<&FontFamily> {
+        self.families.get(name)
+    }
+
+    /// Returns the first registered font family name if any.
+    pub fn default_family_name(&self) -> Option<&str> {
+        if self.families.contains_key("Roboto") {
+            Some("Roboto")
+        } else {
+            self.families.keys().next().map(|s| s.as_str())
+        }
+    }
+
+    /// Resolves `(family_name, style)` to `(vfs_file_name, font_bytes)`.
+    pub fn resolve_font<'a, 'b>(
+        &'a self,
+        family_name: &str,
+        style: FontStyle,
+        vfs: &'b VirtualFileSystem,
+    ) -> Result<(&'a str, &'b [u8]), PdfMakeError> {
+        let family = self
+            .families
+            .get(family_name)
+            .ok_or_else(|| PdfMakeError::FontNotFound(family_name.to_string()))?;
+        let vfs_name = family
+            .resolve(style)
+            .ok_or_else(|| PdfMakeError::FontNotFound(format!("{family_name} ({style:?})")))?;
+        let bytes = vfs
+            .get(vfs_name)
+            .ok_or_else(|| PdfMakeError::VfsFileNotFound(vfs_name.to_string()))?;
+        Ok((vfs_name, bytes))
+    }
+}

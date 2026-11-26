@@ -1,0 +1,496 @@
+use std::collections::HashMap;
+
+use serde::{Deserialize, Serialize};
+
+/// Opaque identifier for a registered JS or Rust callback.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct CallbackId(pub u32);
+
+/// Callback placeholder object serialized by the TypeScript `callbackMap` bridge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CallbackRef {
+    #[serde(rename = "__cbId")]
+    pub cb_id: u32,
+}
+
+/// Top-level `pdfmake` document definition.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentDefinition {
+    #[serde(default)]
+    pub content: ContentInput,
+    #[serde(default)]
+    pub styles: Option<HashMap<String, Style>>,
+    #[serde(default)]
+    pub default_style: Option<Style>,
+    #[serde(default)]
+    pub page_size: Option<PageSizeSpec>,
+    #[serde(default)]
+    pub page_orientation: Option<PageOrientation>,
+    #[serde(default)]
+    pub page_margins: Option<PageMarginsSpec>,
+    #[serde(default)]
+    pub info: Option<DocumentInfo>,
+    #[serde(default)]
+    pub header: Option<DynamicContent>,
+    #[serde(default)]
+    pub footer: Option<DynamicContent>,
+    #[serde(default)]
+    pub background: Option<DynamicContent>,
+    #[serde(default)]
+    pub user_password: Option<String>,
+    #[serde(default)]
+    pub owner_password: Option<String>,
+    #[serde(default)]
+    pub permissions: Option<PdfPermissions>,
+    #[serde(default)]
+    pub compress: Option<bool>,
+}
+
+/// Allows `content` to be a single node or an array of nodes.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContentInput {
+    Single(Box<ContentNode>),
+    List(Vec<ContentNode>),
+}
+
+impl Default for ContentInput {
+    fn default() -> Self {
+        Self::List(Vec::new())
+    }
+}
+
+impl ContentInput {
+    pub fn as_slice(&self) -> Vec<&ContentNode> {
+        match self {
+            Self::Single(node) => vec![node.as_ref()],
+            Self::List(nodes) => nodes.iter().collect(),
+        }
+    }
+}
+
+/// Either static content or a dynamic callback reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum DynamicContent {
+    Callback(CallbackRef),
+    Static(ContentInput),
+}
+
+/// A node in the `pdfmake` content tree.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ContentNode {
+    Text(String),
+    Number(f64),
+    Array(Vec<ContentNode>),
+    Object(Box<ContentObject>),
+}
+
+/// Object-form content node supporting text, stacks, columns, lists, tables, media, etc.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContentObject {
+    #[serde(default)]
+    pub text: Option<Box<ContentNode>>,
+    #[serde(default)]
+    pub stack: Option<Vec<ContentNode>>,
+    #[serde(default)]
+    pub columns: Option<Vec<ContentNode>>,
+    #[serde(default)]
+    pub ul: Option<Vec<ContentNode>>,
+    #[serde(default)]
+    pub ol: Option<Vec<ContentNode>>,
+    #[serde(default)]
+    pub image: Option<String>,
+    #[serde(default)]
+    pub svg: Option<String>,
+    #[serde(default)]
+    pub width: Option<Dimension>,
+    #[serde(default)]
+    pub height: Option<Dimension>,
+    #[serde(default)]
+    pub page_break: Option<PageBreak>,
+    #[serde(default)]
+    pub page_orientation: Option<PageOrientation>,
+    #[serde(default)]
+    pub style: Option<StyleRef>,
+    #[serde(default)]
+    pub margin: Option<PageMarginsSpec>,
+    #[serde(default)]
+    pub unbreakable: Option<bool>,
+    #[serde(default)]
+    pub id: Option<String>,
+
+    // Inline style overrides
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub bold: Option<bool>,
+    #[serde(default)]
+    pub italics: Option<bool>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub alignment: Option<Alignment>,
+    #[serde(default)]
+    pub line_height: Option<f32>,
+    #[serde(default)]
+    pub character_spacing: Option<f32>,
+    #[serde(default)]
+    pub opacity: Option<f32>,
+    #[serde(default)]
+    pub decoration: Option<String>,
+}
+
+/// Dimension value (`number`, `"*"`, `"auto"`, or percentage).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Dimension {
+    Fixed(f32),
+    Keyword(String),
+}
+
+/// Reference to one or more named styles.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StyleRef {
+    Single(String),
+    Multiple(Vec<String>),
+}
+
+/// Reusable style definition.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Style {
+    #[serde(default)]
+    pub font: Option<String>,
+    #[serde(default)]
+    pub font_size: Option<f32>,
+    #[serde(default)]
+    pub bold: Option<bool>,
+    #[serde(default)]
+    pub italics: Option<bool>,
+    #[serde(default)]
+    pub color: Option<String>,
+    #[serde(default)]
+    pub background: Option<String>,
+    #[serde(default)]
+    pub alignment: Option<Alignment>,
+    #[serde(default)]
+    pub line_height: Option<f32>,
+    #[serde(default)]
+    pub character_spacing: Option<f32>,
+    #[serde(default)]
+    pub margin: Option<PageMarginsSpec>,
+    #[serde(default)]
+    pub column_gap: Option<f32>,
+    #[serde(default)]
+    pub decoration: Option<String>,
+}
+
+/// Text alignment.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum Alignment {
+    #[default]
+    Left,
+    Center,
+    Right,
+    Justify,
+}
+
+/// Page break directive.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PageBreak {
+    Before,
+    After,
+}
+
+/// Page orientation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum PageOrientation {
+    #[default]
+    Portrait,
+    Landscape,
+}
+
+/// Page size in PDF points (1/72 inch).
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PageSize {
+    pub width: f32,
+    pub height: f32,
+}
+
+impl Default for PageSize {
+    fn default() -> Self {
+        Self::a4()
+    }
+}
+
+impl PageSize {
+    pub const fn a4() -> Self {
+        Self {
+            width: 595.28,
+            height: 841.89,
+        }
+    }
+
+    pub const fn letter() -> Self {
+        Self {
+            width: 612.0,
+            height: 792.0,
+        }
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        match name.to_ascii_uppercase().as_str() {
+            "A3" => Some(Self {
+                width: 841.89,
+                height: 1190.55,
+            }),
+            "A4" => Some(Self::a4()),
+            "A5" => Some(Self {
+                width: 419.53,
+                height: 595.28,
+            }),
+            "LETTER" => Some(Self::letter()),
+            "LEGAL" => Some(Self {
+                width: 612.0,
+                height: 1008.0,
+            }),
+            "TABLOID" => Some(Self {
+                width: 792.0,
+                height: 1224.0,
+            }),
+            _ => None,
+        }
+    }
+
+    pub fn oriented(self, orientation: PageOrientation) -> Self {
+        match orientation {
+            PageOrientation::Portrait => self,
+            PageOrientation::Landscape => Self {
+                width: self.height,
+                height: self.width,
+            },
+        }
+    }
+}
+
+/// Input specification for `pageSize`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PageSizeSpec {
+    Name(String),
+    Custom {
+        width: f32,
+        height: Option<f32>,
+    },
+}
+
+impl PageSizeSpec {
+    pub fn resolve(&self, orientation: PageOrientation) -> PageSize {
+        let base = match self {
+            Self::Name(name) => PageSize::from_name(name).unwrap_or_else(PageSize::a4),
+            Self::Custom { width, height } => PageSize {
+                width: *width,
+                height: height.unwrap_or(f32::INFINITY),
+            },
+        };
+        base.oriented(orientation)
+    }
+}
+
+/// Resolved 4-sided margins in PDF points.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub struct PageMargins {
+    pub left: f32,
+    pub top: f32,
+    pub right: f32,
+    pub bottom: f32,
+}
+
+impl Default for PageMargins {
+    fn default() -> Self {
+        Self {
+            left: 40.0,
+            top: 40.0,
+            right: 40.0,
+            bottom: 40.0,
+        }
+    }
+}
+
+/// Input specification for `pageMargins` or `margin`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum PageMarginsSpec {
+    Uniform(f32),
+    Pair([f32; 2]),
+    Quad([f32; 4]),
+    Object {
+        #[serde(default)]
+        left: f32,
+        #[serde(default)]
+        top: f32,
+        #[serde(default)]
+        right: f32,
+        #[serde(default)]
+        bottom: f32,
+    },
+}
+
+impl PageMarginsSpec {
+    pub fn resolve(&self) -> PageMargins {
+        match self {
+            Self::Uniform(v) => PageMargins {
+                left: *v,
+                top: *v,
+                right: *v,
+                bottom: *v,
+            },
+            Self::Pair([h, v]) => PageMargins {
+                left: *h,
+                top: *v,
+                right: *h,
+                bottom: *v,
+            },
+            Self::Quad([l, t, r, b]) => PageMargins {
+                left: *l,
+                top: *t,
+                right: *r,
+                bottom: *b,
+            },
+            Self::Object {
+                left,
+                top,
+                right,
+                bottom,
+            } => PageMargins {
+                left: *left,
+                top: *top,
+                right: *right,
+                bottom: *bottom,
+            },
+        }
+    }
+}
+
+/// PDF document metadata.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DocumentInfo {
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub author: Option<String>,
+    #[serde(default)]
+    pub subject: Option<String>,
+    #[serde(default)]
+    pub keywords: Option<String>,
+    #[serde(default)]
+    pub creator: Option<String>,
+    #[serde(default)]
+    pub producer: Option<String>,
+}
+
+/// PDF encryption permissions.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PdfPermissions {
+    #[serde(default)]
+    pub printing: Option<String>,
+    #[serde(default)]
+    pub modifying: Option<bool>,
+    #[serde(default)]
+    pub copying: Option<bool>,
+    #[serde(default)]
+    pub annotating: Option<bool>,
+    #[serde(default)]
+    pub filling_forms: Option<bool>,
+    #[serde(default)]
+    pub content_accessibility: Option<bool>,
+    #[serde(default)]
+    pub document_assembly: Option<bool>,
+}
+
+/// Normalized RGB color in `[0.0, 1.0]`.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Color {
+    pub r: f32,
+    pub g: f32,
+    pub b: f32,
+}
+
+impl Color {
+    pub const BLACK: Self = Self {
+        r: 0.0,
+        g: 0.0,
+        b: 0.0,
+    };
+    pub const WHITE: Self = Self {
+        r: 1.0,
+        g: 1.0,
+        b: 1.0,
+    };
+
+    /// Parses `#RGB`, `#RRGGBB`, or common CSS color names.
+    pub fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        if let Some(hex) = s.strip_prefix('#') {
+            if hex.len() == 6 {
+                let r = u8::from_str_radix(&hex[0..2], 16).ok()?;
+                let g = u8::from_str_radix(&hex[2..4], 16).ok()?;
+                let b = u8::from_str_radix(&hex[4..6], 16).ok()?;
+                return Some(Self {
+                    r: r as f32 / 255.0,
+                    g: g as f32 / 255.0,
+                    b: b as f32 / 255.0,
+                });
+            } else if hex.len() == 3 {
+                let r = u8::from_str_radix(&hex[0..1], 16).ok()? * 17;
+                let g = u8::from_str_radix(&hex[1..2], 16).ok()? * 17;
+                let b = u8::from_str_radix(&hex[2..3], 16).ok()? * 17;
+                return Some(Self {
+                    r: r as f32 / 255.0,
+                    g: g as f32 / 255.0,
+                    b: b as f32 / 255.0,
+                });
+            }
+            return None;
+        }
+        match s.to_ascii_lowercase().as_str() {
+            "black" => Some(Self::BLACK),
+            "white" => Some(Self::WHITE),
+            "red" => Some(Self {
+                r: 1.0,
+                g: 0.0,
+                b: 0.0,
+            }),
+            "green" => Some(Self {
+                r: 0.0,
+                g: 0.502,
+                b: 0.0,
+            }),
+            "blue" => Some(Self {
+                r: 0.0,
+                g: 0.0,
+                b: 1.0,
+            }),
+            "gray" | "grey" => Some(Self {
+                r: 0.502,
+                g: 0.502,
+                b: 0.502,
+            }),
+            _ => None,
+        }
+    }
+}

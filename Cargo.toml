@@ -1,0 +1,26 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/pdfmake-core",
+    "crates/pdfmake-wasm",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+
+[workspace.dependencies]
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+thiserror = "2.0"
+pdf-writer = "0.12"
+ttf-parser = "0.25"
+base64 = "0.22"
+miniz_oxide = "0.8"
+
+[profile.release]
+lto = true
+opt-level = "z"
+codegen-units = 1
+strip = true

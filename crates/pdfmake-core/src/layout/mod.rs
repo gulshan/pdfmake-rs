@@ -504,7 +504,8 @@ fn layout_body<'a>(
         default_page_size,
         default_margins,
     );
-    engine.track = true;
+    // Node records (text, positions) only feed `pageBreakBefore`.
+    engine.track = doc.page_break_before.is_some();
     engine.forced = forced.clone();
     engine.images = images.clone();
     engine.doc_images = doc.images.as_ref();
@@ -782,11 +783,71 @@ struct CachedFont<'a> {
 #[derive(Default)]
 struct FontCache<'a> {
     faces: HashMap<usize, Rc<CachedFont<'a>>>,
-    runs: HashMap<RunKey, HashMap<Box<str>, Rc<shaping::ShapedRun>>>,
+    /// Resolved fonts by `(family, style)`.
+    by_style: Vec<FontForStyle<'a>>,
+    runs: FxMap<RunKey, FxMap<Box<str>, Rc<shaping::ShapedRun>>>,
 }
+
+/// `(family, style, font)` entry of [`FontCache::by_style`].
+type FontForStyle<'a> = (String, FontStyle, Option<Rc<CachedFont<'a>>>);
 
 /// `(font id, font size bits, character spacing bits)`: shaped runs are cached per key.
 type RunKey = (usize, u32, u32);
+
+/// A `HashMap` with [`FxHasher`] for the hot layout caches (short keys looked up per word).
+type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
+
+/// The Fx hash (as used by rustc): much cheaper than the default SipHash for short keys;
+/// the caches only hold document text, so hash flooding is not a concern.
+#[derive(Default, Clone, Copy)]
+struct FxHasher(u64);
+
+impl FxHasher {
+    #[inline]
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl std::hash::Hasher for FxHasher {
+    #[inline]
+    fn write(&mut self, bytes: &[u8]) {
+        let (chunks, rest) = bytes.as_chunks::<8>();
+        for c in chunks {
+            self.add(u64::from_le_bytes(*c));
+        }
+        if !rest.is_empty() {
+            let mut buf = [0u8; 8];
+            buf[..rest.len()].copy_from_slice(rest);
+            self.add(u64::from_le_bytes(buf));
+        }
+    }
+
+    #[inline]
+    fn write_u8(&mut self, i: u8) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn write_u32(&mut self, i: u32) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn write_u64(&mut self, i: u64) {
+        self.add(i);
+    }
+
+    #[inline]
+    fn write_usize(&mut self, i: usize) {
+        self.add(i as u64);
+    }
+
+    #[inline]
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
 
 /// Rollback point for unbreakable blocks and table rows.
 struct Snapshot {
@@ -1384,27 +1445,29 @@ impl<'a> LayoutEngine<'a> {
         Ok(())
     }
 
-    /// Min = widest word; max = widest explicit line of the concatenated runs.
+    /// pdfmake `TextInlines.buildInlines` min/max: min = widest inline without its leading and
+    /// trailing spaces; max = widest explicit line without its first leading and last trailing
+    /// spaces. Uses the same inlines (and word cache) as [`Self::layout_inline_runs`].
     fn text_min_max(&self, runs: &[(String, ResolvedStyle)]) -> Result<(f32, f32), PdfMakeError> {
+        let fonts = runs
+            .iter()
+            .map(|(_, s)| self.font_for(s))
+            .collect::<Result<Vec<_>, _>>()?;
         let mut min_w = 0.0f32;
         let mut max_w = 0.0f32;
-        let mut line_w = 0.0f32;
-        for (text, style) in runs {
-            for (i, line) in text.split('\n').enumerate() {
-                if i > 0 {
-                    max_w = max_w.max(line_w);
-                    line_w = 0.0;
+        // (width so far, leading cut of the line's first inline)
+        let mut line: Option<(f32, f32)> = None;
+        for item in self.inline_items(runs, &fonts) {
+            match item {
+                InlineItem::Word(w) => {
+                    min_w = min_w.max((w.width - w.leading - w.trailing).max(0.0));
+                    let (width, lead) = line.get_or_insert((0.0, w.leading));
+                    *width += w.width;
+                    max_w = max_w.max((*width - *lead - w.trailing).max(0.0));
                 }
-                if line.is_empty() {
-                    continue;
-                }
-                line_w += self.measure_run(line, style)?.0;
-                for word in line.split_whitespace() {
-                    min_w = min_w.max(self.measure_run(word, style)?.0);
-                }
+                InlineItem::Break(_) => line = None,
             }
         }
-        max_w = max_w.max(line_w);
         Ok((min_w, max_w.max(min_w)))
     }
 
@@ -1613,35 +1676,17 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
-    /// Lays out styled text runs the way pdfmake's `LineBreaker` does: the text is split into
-    /// inlines (UAX #14 segments: a word with its trailing spaces, per run), lines are filled
-    /// greedily, trailing spaces of a line's last inline and leading spaces of its first one do
-    /// not count (`trailingCut` / `leadingCut`), inlines joined across runs without a break
-    /// opportunity stay together (`noNewLine`), and justified lines spread the free width
-    /// between inlines. `blank_if_empty`: an empty text still takes one line.
-    fn layout_inline_runs(
-        &mut self,
+    /// pdfmake inlines of `runs` (UAX #14 segments with their widths and leading/trailing
+    /// space cuts, `noNewLine` glue across runs) and `\n` breaks.
+    fn inline_items(
+        &self,
         runs: &[(String, ResolvedStyle)],
-        para_style: &ResolvedStyle,
-        blank_if_empty: bool,
-    ) -> Result<(), PdfMakeError> {
-        if runs.is_empty() {
-            return Ok(());
-        }
-        let fonts = runs
-            .iter()
-            .map(|(_, s)| self.font_for(s))
-            .collect::<Result<Vec<_>, _>>()?;
-        let metrics = runs
-            .iter()
-            .map(|(_, s)| self.measure_run("", s).map(|(_, h, a)| (h, a)))
-            .collect::<Result<Vec<_>, _>>()?;
-        let width_of = |this: &Self, text: &str, run: usize| {
-            this.shaped_run(text, &runs[run].1, fonts[run].as_ref())
+        fonts: &[Option<Rc<CachedFont<'a>>>],
+    ) -> Vec<InlineItem> {
+        let width_of = |text: &str, run: usize| {
+            self.shaped_run(text, &runs[run].1, fonts[run].as_ref())
                 .width
         };
-
-        // 1. Inlines and forced line ends.
         let mut items: Vec<InlineItem> = Vec::new();
         for (ri, (text, _)) in runs.iter().enumerate() {
             let mut base = 0;
@@ -1656,14 +1701,14 @@ impl<'a> LayoutEngine<'a> {
                     items.push(InlineItem::Word(InlineWord {
                         run: ri,
                         range: base + r.start..base + r.end,
-                        width: width_of(self, seg, ri),
+                        width: width_of(seg, ri),
                         trailing: if core.len() < seg.len() {
-                            width_of(self, &seg[core.len()..], ri)
+                            width_of(&seg[core.len()..], ri)
                         } else {
                             0.0
                         },
                         leading: if rest.len() < seg.len() {
-                            width_of(self, &seg[..seg.len() - rest.len()], ri)
+                            width_of(&seg[..seg.len() - rest.len()], ri)
                         } else {
                             0.0
                         },
@@ -1687,6 +1732,35 @@ impl<'a> LayoutEngine<'a> {
                 }
             }
         }
+        items
+    }
+
+    /// Lays out styled text runs the way pdfmake's `LineBreaker` does: the text is split into
+    /// inlines (UAX #14 segments: a word with its trailing spaces, per run), lines are filled
+    /// greedily, trailing spaces of a line's last inline and leading spaces of its first one do
+    /// not count (`trailingCut` / `leadingCut`), inlines joined across runs without a break
+    /// opportunity stay together (`noNewLine`), and justified lines spread the free width
+    /// between inlines. `blank_if_empty`: an empty text still takes one line.
+    fn layout_inline_runs(
+        &mut self,
+        runs: &[(String, ResolvedStyle)],
+        para_style: &ResolvedStyle,
+        blank_if_empty: bool,
+    ) -> Result<(), PdfMakeError> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let fonts = runs
+            .iter()
+            .map(|(_, s)| self.font_for(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let metrics = runs
+            .iter()
+            .map(|(_, s)| self.measure_run("", s).map(|(_, h, a)| (h, a)))
+            .collect::<Result<Vec<_>, _>>()?;
+
+        // 1. Inlines and forced line ends.
+        let items = self.inline_items(runs, &fonts);
 
         // 2. Line breaking.
         let max_width = self.area_width;
@@ -1870,6 +1944,30 @@ impl<'a> LayoutEngine<'a> {
     /// The parsed font for `style` (`None`: no fonts registered at all, so the Standard 14
     /// approximation is used). Faces are parsed once per engine.
     fn font_for(&self, style: &ResolvedStyle) -> Result<Option<Rc<CachedFont<'a>>>, PdfMakeError> {
+        let font_style = style.font_style();
+        // Few distinct (family, style) pairs per document: a short list beats resolving the
+        // family and VFS file through two string-keyed maps on every measurement.
+        if let Some((_, _, f)) = self
+            .font_cache
+            .borrow()
+            .by_style
+            .iter()
+            .find(|(name, s, _)| *s == font_style && *name == style.font)
+        {
+            return Ok(f.clone());
+        }
+        let font = self.resolve_font_uncached(style)?;
+        self.font_cache
+            .borrow_mut()
+            .by_style
+            .push((style.font.clone(), font_style, font.clone()));
+        Ok(font)
+    }
+
+    fn resolve_font_uncached(
+        &self,
+        style: &ResolvedStyle,
+    ) -> Result<Option<Rc<CachedFont<'a>>>, PdfMakeError> {
         match self
             .fonts
             .resolve_font(&style.font, style.font_style(), self.vfs)

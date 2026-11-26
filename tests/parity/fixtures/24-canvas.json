@@ -1,0 +1,63 @@
+{
+  "header": {
+    "margin": [40, 20, 40, 0],
+    "stack": [
+      { "text": "Header with a canvas rule" },
+      { "canvas": [{ "type": "line", "x1": 0, "y1": 5, "x2": 515, "y2": 5, "lineWidth": 0.5 }] }
+    ]
+  },
+  "content": [
+    { "text": "Shapes", "bold": true },
+    {
+      "canvas": [
+        { "type": "rect", "x": 0, "y": 0, "w": 80, "h": 40 },
+        { "type": "rect", "x": 90, "y": 0, "w": 80, "h": 40, "r": 8, "color": "lightblue", "lineColor": "navy", "lineWidth": 2 },
+        { "type": "rect", "x": 180, "y": 0, "w": 80, "h": 40, "r": [0, 12, 0, 12], "color": "#e33" },
+        { "type": "ellipse", "x": 310, "y": 20, "r1": 30, "r2": 18, "color": "orange", "fillOpacity": 0.5 },
+        { "type": "ellipse", "x": 380, "y": 20, "r1": 18, "r2": 18, "lineColor": "green", "lineWidth": 3, "strokeOpacity": 0.4 },
+        { "type": "rect", "x": 420, "y": 0, "w": 95, "h": 40, "linearGradient": ["red", "yellow", "blue"] }
+      ]
+    },
+    { "text": "Lines and polylines", "bold": true, "margin": [0, 10, 0, 0] },
+    {
+      "canvas": [
+        { "type": "line", "x1": 0, "y1": 10, "x2": 150, "y2": 10, "lineWidth": 4, "lineCap": "round", "lineColor": "purple" },
+        { "type": "line", "x1": 0, "y1": 25, "x2": 150, "y2": 25, "dash": { "length": 6, "space": 3 } },
+        { "type": "line", "x1": 0, "y1": 40, "x2": 150, "y2": 40, "dash": { "length": 2 }, "lineWidth": 2 },
+        { "type": "polyline", "lineWidth": 3, "lineJoin": "round", "points": [{ "x": 170, "y": 40 }, { "x": 200, "y": 5 }, { "x": 230, "y": 40 }] },
+        { "type": "polyline", "closePath": true, "color": "gold", "lineColor": "black", "points": [{ "x": 250, "y": 40 }, { "x": 280, "y": 5 }, { "x": 310, "y": 40 }] },
+        { "type": "polyline", "lineJoin": "bevel", "lineWidth": 4, "points": [{ "x": 330, "y": 5 }, { "x": 370, "y": 40 }, { "x": 410, "y": 5 }, { "x": 330, "y": 5 }] },
+        { "type": "ellipse", "x": 470, "y": 22, "r1": 40, "r2": 18, "linearGradient": ["white", "teal"], "lineColor": "teal" }
+      ]
+    },
+    { "text": "Aligned canvases", "bold": true, "margin": [0, 10, 0, 0] },
+    { "alignment": "center", "canvas": [{ "type": "rect", "x": 0, "y": 0, "w": 120, "h": 12, "color": "silver" }] },
+    { "alignment": "right", "canvas": [{ "type": "rect", "x": 0, "y": 4, "w": 60, "h": 12, "color": "gray" }] },
+    {
+      "columns": [
+        { "width": "auto", "canvas": [{ "type": "rect", "x": 0, "y": 0, "w": 70, "h": 30, "color": "salmon" }] },
+        { "text": "The canvas on the left sets this auto column's width; this text fills the rest." }
+      ],
+      "columnGap": 10,
+      "margin": [0, 8, 0, 0]
+    },
+    {
+      "table": {
+        "widths": ["auto", "*"],
+        "body": [
+          [{ "canvas": [{ "type": "ellipse", "x": 12, "y": 12, "r1": 10, "r2": 10, "color": "crimson" }] }, "A canvas in a table cell (auto width)."],
+          ["Row two", { "alignment": "center", "canvas": [{ "type": "line", "x1": 0, "y1": 6, "x2": 100, "y2": 6, "lineWidth": 2 }] }]
+        ]
+      },
+      "margin": [0, 8, 0, 0]
+    },
+    { "text": "SVG path (page coordinates)", "bold": true, "margin": [0, 10, 0, 0] },
+    {
+      "canvas": [
+        { "type": "path", "d": "M 300 700 l 40 -30 h 30 v 30 q 20 20 0 40 t -20 10 c -10 0 -20 -10 -30 0 s -20 10 -20 -20 z", "color": "steelblue", "lineColor": "black" },
+        { "type": "path", "d": "M420,700 a30,20 0 1,0 60,0 a30,20 0 1,0 -60,0", "lineColor": "darkred", "lineWidth": 2 }
+      ]
+    },
+    "Text after the canvases."
+  ]
+}

@@ -1,5 +1,8 @@
+pub mod canvas;
 pub mod shaping;
 mod table;
+
+pub use canvas::{Paint, PathOp, PositionedVector};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -231,6 +234,8 @@ pub enum PageItem {
     Rect(PositionedRect),
     Image(PositionedImage),
     Ellipse(PositionedEllipse),
+    /// A `canvas` vector.
+    Vector(PositionedVector),
 }
 
 /// List marker waiting for the first line of its list item (pdfmake attaches markers
@@ -302,6 +307,13 @@ impl LaidOutPage {
     pub fn images(&self) -> impl Iterator<Item = &PositionedImage> {
         self.items.iter().filter_map(|i| match i {
             PageItem::Image(img) => Some(img),
+            _ => None,
+        })
+    }
+
+    pub fn vectors(&self) -> impl Iterator<Item = &PositionedVector> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Vector(v) => Some(v),
             _ => None,
         })
     }
@@ -1245,6 +1257,8 @@ impl<'a> LayoutEngine<'a> {
             self.layout_table(table, obj.layout.as_ref(), &style)?;
         } else if obj.image.is_some() || obj.svg.is_some() {
             self.layout_image(obj, &style)?;
+        } else if let Some(ref vectors) = obj.canvas {
+            self.layout_canvas(vectors, &style)?;
         }
 
         self.area_left = saved_left;
@@ -1403,6 +1417,9 @@ impl<'a> LayoutEngine<'a> {
                     let (_, data) = self.load_image(obj)?;
                     let w = image_box(obj, &data).0;
                     (w, w)
+                } else if let Some(ref vectors) = obj.canvas {
+                    let w = canvas::measure(vectors).0;
+                    (w, w)
                 } else {
                     (0.0, 0.0)
                 };
@@ -1454,6 +1471,36 @@ impl<'a> LayoutEngine<'a> {
             opacity: obj.opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             clip: clip.then_some([x, y, w, h]),
         }));
+        self.cursor_y += h;
+        Ok(())
+    }
+
+    /// pdfmake `ElementWriter.addCanvas`: the canvas moves to the next page when it does not
+    /// fit, is an error when it is taller than a whole page, and is aligned by its measured
+    /// width (without margins, as pdfmake after 0.3.15).
+    fn layout_canvas(
+        &mut self,
+        vectors: &[crate::model::CanvasVector],
+        style: &ResolvedStyle,
+    ) -> Result<(), PdfMakeError> {
+        let (w, h) = canvas::measure(vectors);
+        self.ensure_space(h)?;
+        if self.cursor_y + h > self.max_y() {
+            return Err(PdfMakeError::InvalidDocument(
+                "Content cannot fit on a page within the available space.".into(),
+            ));
+        }
+        let offset = match style.alignment {
+            Alignment::Right => self.area_width - w,
+            Alignment::Center => (self.area_width - w) / 2.0,
+            Alignment::Left | Alignment::Justify => 0.0,
+        };
+        let (x, y) = (self.area_left + offset, self.cursor_y);
+        for v in vectors {
+            if let Some(placed) = canvas::position(v, x, y) {
+                self.push_item(PageItem::Vector(placed));
+            }
+        }
         self.cursor_y += h;
         Ok(())
     }

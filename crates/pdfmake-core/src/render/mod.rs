@@ -1,7 +1,10 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
-use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
+use pdf_writer::types::{
+    CidFontType, ColorSpaceOperand, FontFlags, FunctionShadingType, LineCapStyle, LineJoinStyle,
+    SystemInfo, UnicodeCmap,
+};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use subsetter::GlyphRemapper;
 use ttf_parser::Face;
@@ -9,7 +12,7 @@ use ttf_parser::Face;
 use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{ImageData, ImagePixels};
-use crate::layout::{LayoutResult, PageItem, PositionedSpan};
+use crate::layout::{LayoutResult, PageItem, Paint, PathOp, PositionedSpan};
 use crate::model::DocumentDefinition;
 use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
@@ -66,6 +69,45 @@ impl pdf_writer::Primitive for RawOperand<'_> {
 /// the shaped one, rounded to 1/100 unit so f32 noise does not bloat the content stream.
 fn tj_adjust(default: f32, advance: f32, font_size: f32) -> f32 {
     ((default - advance) / font_size * 100_000.0).round() / 100.0
+}
+
+/// pdfkit's `linearGradient` with evenly spaced stops: an axial shading pattern whose
+/// function stitches one linear interpolation per pair of stops. `axis` is in PDF space.
+fn write_linear_gradient(
+    pdf: &mut Pdf,
+    alloc: &mut impl FnMut() -> Ref,
+    axis: [f32; 4],
+    stops: &[Color],
+) -> Ref {
+    let rgb = |c: &Color| [c.r, c.g, c.b];
+    let parts: Vec<Ref> = stops
+        .windows(2)
+        .map(|pair| {
+            let id = alloc();
+            pdf.exponential_function(id)
+                .domain([0.0, 1.0])
+                .c0(rgb(&pair[0]))
+                .c1(rgb(&pair[1]))
+                .n(1.0);
+            id
+        })
+        .collect();
+    let segments = parts.len();
+    let function = alloc();
+    pdf.stitching_function(function)
+        .domain([0.0, 1.0])
+        .functions(parts)
+        .bounds((1..segments).map(|i| i as f32 / segments as f32))
+        .encode((0..segments).flat_map(|_| [0.0, 1.0]));
+    let pattern = alloc();
+    let mut shading_pattern = pdf.shading_pattern(pattern);
+    let mut shading = shading_pattern.function_shading();
+    shading.shading_type(FunctionShadingType::Axial);
+    shading.color_space().device_rgb();
+    shading.coords(axis).function(function).extend([true, true]);
+    shading.finish();
+    shading_pattern.finish();
+    pattern
 }
 
 /// A text decoration line: a filled rectangle centred on `y` (top-down coordinates).
@@ -215,6 +257,7 @@ pub fn render_pdf(
 
     // Distinct opacities (fills and images) -> ExtGState resources
     let mut gs_map: BTreeMap<u16, (String, Ref)> = BTreeMap::new();
+    let mut vector_gs: BTreeMap<(u16, u16), (String, Ref)> = BTreeMap::new();
     let mut used_images: BTreeSet<usize> = BTreeSet::new();
     for page in &layout.pages {
         let opacities = page
@@ -229,6 +272,14 @@ pub fn render_pdf(
             }
         }
         used_images.extend(page.images().map(|i| i.image));
+        // Canvas vectors set fill (`ca`) and stroke (`CA`) opacity separately.
+        for v in page.vectors() {
+            let k = (opacity_key(v.fill_opacity), opacity_key(v.stroke_opacity));
+            if k != (1000, 1000) && !vector_gs.contains_key(&k) {
+                let name = format!("GV{}", vector_gs.len() + 1);
+                vector_gs.insert(k, (name, alloc()));
+            }
+        }
     }
 
     // Collect distinct fonts (in order of first use) and used glyphs across all pages
@@ -331,6 +382,12 @@ pub fn render_pdf(
             .non_stroking_alpha(k as f32 / 1000.0)
             .stroking_alpha(k as f32 / 1000.0);
     }
+    for (&(fill, stroke), (_, gs_ref)) in &vector_gs {
+        pdf.ext_graphics(*gs_ref)
+            .non_stroking_alpha(fill as f32 / 1000.0)
+            .stroking_alpha(stroke as f32 / 1000.0);
+    }
+    let mut pattern_count = 0usize;
     if let Some(ref info) = doc.info {
         let info_id = alloc();
         let mut info_writer = pdf.document_info(info_id);
@@ -390,6 +447,8 @@ pub fn render_pdf(
         let content_id = alloc();
         page_refs.push(page_id);
         let page_h = page.size.height;
+        // Gradient fills of canvas vectors on this page: (resource name, pattern).
+        let mut page_patterns: Vec<(String, Ref)> = Vec::new();
 
         let mut content = Content::new();
         // Graphics state set outside `q`/`Q` in this content stream.
@@ -449,6 +508,69 @@ pub fn render_pdf(
                         content.set_line_width(e.line_width);
                     }
                     match (e.fill.is_some(), e.stroke.is_some()) {
+                        (true, true) => content.fill_nonzero_and_stroke(),
+                        (true, false) => content.fill_nonzero(),
+                        _ => content.stroke(),
+                    };
+                    content.restore_state();
+                    continue;
+                }
+                PageItem::Vector(v) => {
+                    content.save_state();
+                    let gs_key = (opacity_key(v.fill_opacity), opacity_key(v.stroke_opacity));
+                    if let Some((name, _)) = vector_gs.get(&gs_key) {
+                        content.set_parameters(Name(name.as_bytes()));
+                    }
+                    content.set_line_width(v.line_width);
+                    if let Some((array, phase)) = v.dash {
+                        content.set_dash_pattern(array, phase);
+                    }
+                    match v.line_join {
+                        1 => content.set_line_join(LineJoinStyle::RoundJoin),
+                        2 => content.set_line_join(LineJoinStyle::BevelJoin),
+                        _ => &mut content,
+                    };
+                    match v.line_cap {
+                        1 => content.set_line_cap(LineCapStyle::RoundCap),
+                        2 => content.set_line_cap(LineCapStyle::ProjectingSquareCap),
+                        _ => &mut content,
+                    };
+                    for op in &v.path {
+                        match *op {
+                            PathOp::Move(x, y) => content.move_to(x, page_h - y),
+                            PathOp::Line(x, y) => content.line_to(x, page_h - y),
+                            PathOp::Cubic(x1, y1, x2, y2, x, y) => {
+                                content.cubic_to(x1, page_h - y1, x2, page_h - y2, x, page_h - y)
+                            }
+                            PathOp::Rect(x, y, w, h) => content.rect(x, page_h - y - h, w, h),
+                            PathOp::Close => content.close_path(),
+                        };
+                    }
+                    match &v.fill {
+                        Some(Paint::Solid(c)) => {
+                            content.set_fill_rgb(c.r, c.g, c.b);
+                        }
+                        Some(Paint::LinearGradient {
+                            x1,
+                            y1,
+                            x2,
+                            y2,
+                            stops,
+                        }) => {
+                            pattern_count += 1;
+                            let name = format!("P{pattern_count}");
+                            let axis = [*x1, page_h - y1, *x2, page_h - y2];
+                            let pattern = write_linear_gradient(&mut pdf, &mut alloc, axis, stops);
+                            content.set_fill_color_space(ColorSpaceOperand::Pattern);
+                            content.set_fill_pattern(None, Name(name.as_bytes()));
+                            page_patterns.push((name, pattern));
+                        }
+                        None => {}
+                    }
+                    if let Some(c) = v.stroke {
+                        content.set_stroke_rgb(c.r, c.g, c.b);
+                    }
+                    match (v.fill.is_some(), v.stroke.is_some()) {
                         (true, true) => content.fill_nonzero_and_stroke(),
                         (true, false) => content.fill_nonzero(),
                         _ => content.stroke(),
@@ -612,12 +734,19 @@ pub fn render_pdf(
             font_dict.pair(Name(res.pdf_name.as_bytes()), res.font_ref);
         }
         font_dict.finish();
-        if !gs_map.is_empty() {
+        if !gs_map.is_empty() || !vector_gs.is_empty() {
             let mut gs_dict = resources.ext_g_states();
-            for (name, gs_ref) in gs_map.values() {
+            for (name, gs_ref) in gs_map.values().chain(vector_gs.values()) {
                 gs_dict.pair(Name(name.as_bytes()), *gs_ref);
             }
             gs_dict.finish();
+        }
+        if !page_patterns.is_empty() {
+            let mut patterns = resources.patterns();
+            for (name, pattern) in &page_patterns {
+                patterns.pair(Name(name.as_bytes()), *pattern);
+            }
+            patterns.finish();
         }
         let page_images: BTreeSet<usize> = page.images().map(|i| i.image).collect();
         if !page_images.is_empty() {

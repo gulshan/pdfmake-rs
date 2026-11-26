@@ -5,7 +5,7 @@
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
  * The engine accepts but does not render yet: links, `absolutePosition`/`relativePosition`,
- * table of contents and outlines, page/text references, canvas, QR codes, attachments,
+ * table of contents and outlines, page/text references, QR codes, attachments,
  * watermarks, patterns, `sup`/`sub`, `noWrap`, `wordBreak`, `fontFeatures`,
  * `decorationStyle`/`decorationColor`/`decorationThickness`, `preserveTrailingSpaces`, table
  * cell `verticalAlignment` and overlays, `tableAlignment`, `snakingColumns` and table line
@@ -345,16 +345,21 @@ export type CanvasLineCap = "butt" | "round" | "square";
 export type CanvasLineJoin = "miter" | "round" | "bevel";
 
 export interface CanvasLineElement {
+  /** Default 1. */
   lineWidth?: number;
+  /** Stroke color; black when the element has no fill. */
   lineColor?: Color;
   strokeOpacity?: number;
-  dash?: Dash;
+  dash?: Dash & { phase?: number };
   lineJoin?: CanvasLineJoin;
+  lineCap?: CanvasLineCap;
 }
 
 export interface CanvasFilledElement {
+  /** Fill color. pdfmake-rs paints a pattern fill with its color (patterns are not rendered yet). */
   color?: Color | PatternFill;
   fillOpacity?: number;
+  /** Horizontal gradient with evenly spaced colors (`rect` and `ellipse`). */
   linearGradient?: Color[];
 }
 
@@ -364,7 +369,8 @@ export interface CanvasRect extends CanvasLineElement, CanvasFilledElement {
   y: number;
   w: number;
   h: number;
-  r?: number;
+  /** Corner radius, or `[topLeft, topRight, bottomRight, bottomLeft]`. */
+  r?: number | [number, number, number, number];
 }
 
 export interface CanvasLine extends CanvasLineElement {
@@ -373,27 +379,33 @@ export interface CanvasLine extends CanvasLineElement {
   y1: number;
   x2: number;
   y2: number;
-  lineCap?: CanvasLineCap;
 }
 
 export interface CanvasPolyline extends CanvasLineElement, CanvasFilledElement {
   type: "polyline";
   points: Array<{ x: number; y: number }>;
   closePath?: boolean;
-  lineCap?: CanvasLineCap;
 }
 
 export interface CanvasEllipse extends CanvasLineElement, CanvasFilledElement {
   type: "ellipse";
+  /** Center. */
   x: number;
   y: number;
   r1: number;
+  /** Required by pdfmake; pdfmake-rs defaults it to `r1`. */
   r2?: number;
 }
 
-export type CanvasElement = CanvasRect | CanvasLine | CanvasPolyline | CanvasEllipse;
+/** SVG path data. Like pdfmake, the path is drawn in page coordinates, not canvas ones. */
+export interface CanvasPath extends CanvasLineElement, CanvasFilledElement {
+  type: "path";
+  d: string;
+}
 
-/** Vector drawing. */
+export type CanvasElement = CanvasRect | CanvasLine | CanvasPolyline | CanvasEllipse | CanvasPath;
+
+/** Vector drawing; the canvas is as wide and tall as the furthest element (paths excluded). */
 export interface ContentCanvas extends ContentBase {
   canvas: CanvasElement[];
 }

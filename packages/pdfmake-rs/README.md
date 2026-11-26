@@ -155,6 +155,10 @@ several shapes (such as a `header` object) are not checked.
 - `addFontContainer({ standardFonts })` is accepted; the AFM data is ignored (the standard fonts
   are built in, in browsers too).
 - With no fonts registered, text is set in Helvetica instead of failing.
+- `canvas`: an ellipse without `r2` uses `r1` (pdfmake fails), a pattern fill is painted with
+  its color, and an aligned canvas with margins is aligned by its own width, as pdfmake after
+  0.3.15 (0.3.15 also subtracts the margins). Like pdfmake, `path` elements use page
+  coordinates and a canvas taller than a page is an error.
 - Some document features are accepted but not rendered yet; see the header of
   `src/types/document.ts`.
 

@@ -1,0 +1,34 @@
+{
+  "content": [
+    { "text": "Underlined paragraph that is long enough to wrap onto a second line, so each line gets its own decoration.", "decoration": "underline" },
+    { "text": "Overline at 14 pt", "decoration": "overline", "fontSize": 14, "margin": [0, 8, 0, 0] },
+    { "text": "Line through at 8 pt", "decoration": "lineThrough", "fontSize": 8, "margin": [0, 8, 0, 0] },
+    {
+      "text": [
+        "Plain, then ",
+        { "text": "small ", "decoration": "underline", "fontSize": 9 },
+        { "text": "BIG", "decoration": "underline", "fontSize": 20 },
+        { "text": " same group", "decoration": "underline" },
+        " and ",
+        { "text": "blue link", "decoration": "underline", "color": "blue" },
+        { "text": " red next to it", "decoration": "underline", "color": "red" },
+        "."
+      ],
+      "margin": [0, 8, 0, 0]
+    },
+    {
+      "text": "Justified and underlined text that wraps over a few lines so the widened gaps are part of the underline width on every line except the last.",
+      "alignment": "justify",
+      "decoration": "underline",
+      "margin": [0, 8, 0, 0]
+    },
+    {
+      "table": {
+        "widths": ["*", "*"],
+        "body": [[{ "text": "In a cell", "decoration": "underline", "fontSize": 12 }, { "text": "Centered", "decoration": "lineThrough", "alignment": "center" }]]
+      },
+      "margin": [0, 8, 0, 0]
+    },
+    { "text": "Line height 2 with underline", "decoration": "underline", "lineHeight": 2, "fontSize": 16 }
+  ]
+}

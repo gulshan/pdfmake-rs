@@ -298,6 +298,15 @@ pub struct ContentObject {
     pub style: Option<StyleRef>,
     #[serde(default)]
     pub margin: Option<PageMarginsSpec>,
+    /// Single sides; `margin` takes precedence (see [`MarginSides`]).
+    #[serde(default)]
+    pub margin_left: Option<f32>,
+    #[serde(default)]
+    pub margin_top: Option<f32>,
+    #[serde(default)]
+    pub margin_right: Option<f32>,
+    #[serde(default)]
+    pub margin_bottom: Option<f32>,
     #[serde(default)]
     pub unbreakable: Option<bool>,
     #[serde(default)]
@@ -543,10 +552,68 @@ pub struct Style {
     pub character_spacing: Option<f32>,
     #[serde(default)]
     pub margin: Option<PageMarginsSpec>,
+    /// Single sides; `margin` takes precedence (see [`MarginSides`]).
+    #[serde(default)]
+    pub margin_left: Option<f32>,
+    #[serde(default)]
+    pub margin_top: Option<f32>,
+    #[serde(default)]
+    pub margin_right: Option<f32>,
+    #[serde(default)]
+    pub margin_bottom: Option<f32>,
     #[serde(default)]
     pub column_gap: Option<f32>,
     #[serde(default)]
     pub decoration: Option<String>,
+}
+
+/// pdfmake's `marginLeft`, `marginTop`, `marginRight` and `marginBottom` of a node or style.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct MarginSides {
+    pub left: Option<f32>,
+    pub top: Option<f32>,
+    pub right: Option<f32>,
+    pub bottom: Option<f32>,
+}
+
+impl MarginSides {
+    /// Overrides the sides that are set (pdfmake's `processSingleMargins`).
+    pub fn apply_to(&self, m: &mut PageMargins) {
+        if let Some(v) = self.left {
+            m.left = v;
+        }
+        if let Some(v) = self.top {
+            m.top = v;
+        }
+        if let Some(v) = self.right {
+            m.right = v;
+        }
+        if let Some(v) = self.bottom {
+            m.bottom = v;
+        }
+    }
+}
+
+impl Style {
+    pub fn margin_sides(&self) -> MarginSides {
+        MarginSides {
+            left: self.margin_left,
+            top: self.margin_top,
+            right: self.margin_right,
+            bottom: self.margin_bottom,
+        }
+    }
+}
+
+impl ContentObject {
+    pub fn margin_sides(&self) -> MarginSides {
+        MarginSides {
+            left: self.margin_left,
+            top: self.margin_top,
+            right: self.margin_right,
+            bottom: self.margin_bottom,
+        }
+    }
 }
 
 /// Text alignment.

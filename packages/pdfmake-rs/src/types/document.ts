@@ -7,9 +7,9 @@
  * The engine accepts but does not render yet: links, `absolutePosition`/`relativePosition`,
  * table of contents and outlines, page/text references, canvas, QR codes, attachments,
  * watermarks, patterns, `sup`/`sub`, `noWrap`, `wordBreak`, `fontFeatures`,
- * `decorationStyle`/`decorationColor`/`decorationThickness`, `marginTop`/`marginRight`/
- * `marginBottom`/`marginLeft`, `preserveTrailingSpaces`, table cell `verticalAlignment` and
- * overlays, `tableAlignment`, `snakingColumns` and table line styles.
+ * `decorationStyle`/`decorationColor`/`decorationThickness`, `preserveTrailingSpaces`, table
+ * cell `verticalAlignment` and overlays, `tableAlignment`, `snakingColumns` and table line
+ * styles.
  */
 
 // ---------------------------------------------------------------- basic values

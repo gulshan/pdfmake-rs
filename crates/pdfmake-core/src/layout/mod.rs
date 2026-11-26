@@ -90,8 +90,10 @@ impl ResolvedStyle {
         if let Some(ref dec) = style.decoration {
             self.decoration = Some(dec.clone());
         }
-        if let Some(ref m) = style.margin {
-            self.margin = m.resolve();
+        // pdfmake's getNodeMargin: `margin` replaces, otherwise single sides override.
+        match style.margin {
+            Some(ref m) => self.margin = m.resolve(),
+            None => style.margin_sides().apply_to(&mut self.margin),
         }
     }
 
@@ -144,8 +146,9 @@ impl ResolvedStyle {
         if let Some(ref dec) = obj.decoration {
             self.decoration = Some(dec.clone());
         }
-        if let Some(ref m) = obj.margin {
-            self.margin = m.resolve();
+        match obj.margin {
+            Some(ref m) => self.margin = m.resolve(),
+            None => obj.margin_sides().apply_to(&mut self.margin),
         }
     }
 }
@@ -156,8 +159,12 @@ pub struct PositionedSpan {
     pub x: f32,
     pub y_baseline: f32,
     pub width: f32,
+    /// Height and ascender of the whole line.
     pub height: f32,
     pub ascender: f32,
+    /// Height and ascender of this span's own font and size (pdfmake's inline metrics).
+    pub run_height: f32,
+    pub run_ascender: f32,
     pub text: String,
     pub shaped: Vec<ShapedGlyph>,
     pub font_name: String,
@@ -1300,7 +1307,7 @@ impl<'a> LayoutEngine<'a> {
         style: &ResolvedStyle,
     ) -> Result<Vec<f32>, PdfMakeError> {
         let (specs, mins, maxs) = self.column_measures(cols, style)?;
-        Ok(table::compute_widths(&specs, &mins, &maxs, avail))
+        Ok(table::compute_widths(&specs, &mins, &maxs, avail, None))
     }
 
     /// Width spec (columns without `width` are `*`) and content min/max of each column.
@@ -1623,6 +1630,8 @@ impl<'a> LayoutEngine<'a> {
                         width: run.width,
                         height: line_h,
                         ascender: asc,
+                        run_height: line_h,
+                        run_ascender: asc,
                         text,
                         shaped: run.glyphs,
                         font_name: m.style.font.clone(),
@@ -1891,6 +1900,7 @@ impl<'a> LayoutEngine<'a> {
                 }
                 let (text, style) = &runs[run];
                 let font = &fonts[run];
+                let (run_height, run_ascender) = metrics[run];
                 let span_end = end - 1 == last;
                 let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
                 if span_end {
@@ -1928,6 +1938,8 @@ impl<'a> LayoutEngine<'a> {
                     width,
                     height: line_h,
                     ascender: asc,
+                    run_height,
+                    run_ascender,
                     text: span_text.to_string(),
                     shaped: glyphs,
                     font_name: style.font.clone(),

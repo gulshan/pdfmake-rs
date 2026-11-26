@@ -270,12 +270,37 @@ fn column_spec(table: &TableDefinition, col: usize) -> ColSpec {
     }
 }
 
+/// Table data for percentage widths: pdfmake takes the percentage of the table's full width
+/// (offsets included) and subtracts the column's own paddings and share of the borders.
+pub(super) struct PercentBase<'p> {
+    pub offsets: f32,
+    pub vlw: &'p [f32],
+    pub pl: &'p [f32],
+    pub pr: &'p [f32],
+}
+
+impl PercentBase<'_> {
+    /// `reservedWidth` in pdfmake's `buildColumnWidths`.
+    fn reserved(&self, c: usize, cols: usize) -> f32 {
+        let (left, right) = (self.vlw[c], self.vlw[c + 1]);
+        let borders = if c == 0 {
+            left + right / 2.0
+        } else if c == cols - 1 {
+            left / 2.0 + right
+        } else {
+            (left + right) / 2.0
+        };
+        self.pl[c] + self.pr[c] + borders
+    }
+}
+
 /// pdfmake's `ColumnCalculator.buildColumnWidths` (shared by tables and columns).
 pub(super) fn compute_widths(
     specs: &[ColSpec],
     mins: &[f32],
     maxs: &[f32],
     avail: f32,
+    table: Option<&PercentBase>,
 ) -> Vec<f32> {
     let n = specs.len();
     let mut w = vec![0.0f32; n];
@@ -290,7 +315,10 @@ pub(super) fn compute_widths(
                 remaining -= v;
             }
             ColSpec::Percent(p) => {
-                w[i] = avail * p / 100.0;
+                w[i] = match table {
+                    Some(t) => (avail + t.offsets) * p / 100.0 - t.reserved(i, n),
+                    None => avail * p / 100.0,
+                };
                 remaining -= w[i];
             }
             ColSpec::Auto => autos.push(i),
@@ -526,7 +554,13 @@ impl<'a> LayoutEngine<'a> {
             + prep.pr.iter().sum::<f32>();
         let avail = (self.area_width - offsets).max(0.0);
         let specs: Vec<ColSpec> = (0..cols).map(|c| column_spec(table, c)).collect();
-        let widths = compute_widths(&specs, &prep.mins, &prep.maxs, avail);
+        let base = PercentBase {
+            offsets,
+            vlw: &prep.vlw,
+            pl: &prep.pl,
+            pr: &prep.pr,
+        };
+        let widths = compute_widths(&specs, &prep.mins, &prep.maxs, avail, Some(&base));
 
         let mut node = prep.node;
         node.widths = widths.clone();
@@ -963,6 +997,7 @@ mod tests {
             &[0.0, 10.0, 5.0, 5.0],
             &[0.0, 40.0, 80.0, 80.0],
             300.0,
+            None,
         );
         assert_eq!(w[0], 50.0);
         assert_eq!(w[1], 40.0);
@@ -972,9 +1007,32 @@ mod tests {
     #[test]
     fn widths_auto_shrink_proportionally() {
         let specs = [ColSpec::Auto, ColSpec::Auto];
-        let w = compute_widths(&specs, &[10.0, 10.0], &[110.0, 60.0], 100.0);
+        let w = compute_widths(&specs, &[10.0, 10.0], &[110.0, 60.0], 100.0, None);
         // extra = 80 over spread 150
         assert!((w[0] - (10.0 + 100.0 * 80.0 / 150.0)).abs() < 1e-3);
         assert!((w[0] + w[1] - 100.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn table_percent_widths_reserve_paddings_and_borders() {
+        // Three columns, borders 1, paddings 4: offsets = 4 * 1 + 3 * 8 = 28.
+        let vlw = [1.0; 4];
+        let pad = [4.0; 3];
+        let base = PercentBase {
+            offsets: 28.0,
+            vlw: &vlw,
+            pl: &pad,
+            pr: &pad,
+        };
+        let specs = [
+            ColSpec::Percent(25.0),
+            ColSpec::Percent(25.0),
+            ColSpec::Star,
+        ];
+        let w = compute_widths(&specs, &[0.0; 3], &[0.0; 3], 472.0, Some(&base));
+        // 25% of 500, minus 8 padding and 1.5 (first) / 1 (middle) of the borders.
+        assert!((w[0] - 115.5).abs() < 1e-3);
+        assert!((w[1] - 116.0).abs() < 1e-3);
+        assert!((w[2] - (472.0 - 115.5 - 116.0)).abs() < 1e-3);
     }
 }

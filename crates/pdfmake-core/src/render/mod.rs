@@ -9,11 +9,11 @@ use ttf_parser::Face;
 use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{ImageData, ImagePixels};
-use crate::layout::{LayoutResult, PageItem};
+use crate::layout::{LayoutResult, PageItem, PositionedSpan};
 use crate::model::DocumentDefinition;
 use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
-use crate::{CreatePdfOptions, PdfMakeError};
+use crate::{Color, CreatePdfOptions, PdfMakeError};
 
 /// Quantizes an opacity to an ExtGState key (per-mille).
 fn opacity_key(opacity: f32) -> u16 {
@@ -66,6 +66,85 @@ impl pdf_writer::Primitive for RawOperand<'_> {
 /// the shaped one, rounded to 1/100 unit so f32 noise does not bloat the content stream.
 fn tj_adjust(default: f32, advance: f32, font_size: f32) -> f32 {
     ((default - advance) / font_size * 100_000.0).round() / 100.0
+}
+
+/// A text decoration line: a filled rectangle centred on `y` (top-down coordinates).
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct DecorationRect {
+    x: f32,
+    y: f32,
+    width: f32,
+    thickness: f32,
+    color: Color,
+}
+
+/// pdfmake's `TextDecorator`: consecutive spans on a line with the same decoration and colour
+/// form one group, drawn with the metrics of its biggest span. Returns each group's rectangle,
+/// keyed by the index of its last span so it is drawn right after that span's text.
+fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
+    const EPS: f32 = 0.01;
+    let mut out = HashMap::new();
+    // (decoration, first span, biggest span, total width, last span end x, last index)
+    let mut group: Option<(&str, &PositionedSpan, &PositionedSpan, f32, f32, usize)> = None;
+    let flush = |g: Option<(&str, &PositionedSpan, &PositionedSpan, f32, f32, usize)>,
+                 out: &mut HashMap<usize, DecorationRect>| {
+        let Some((kind, first, big, width, _, last)) = g else {
+            return;
+        };
+        let ascent = big.run_ascender;
+        let descent = big.run_height - ascent;
+        let y = first.y_baseline
+            + match kind {
+                "underline" => descent * 0.45,
+                "overline" => -ascent * 0.85,
+                "lineThrough" => -ascent * 0.25,
+                _ => return,
+            };
+        let thickness = 0.5 + ((big.font_size - 8.0).max(0.0) / 2.0).floor() * 0.12;
+        out.insert(
+            last,
+            DecorationRect {
+                x: first.x,
+                y,
+                width,
+                thickness,
+                color: first.color,
+            },
+        );
+    };
+    for (idx, item) in items.iter().enumerate() {
+        let span = match item {
+            PageItem::Text(span) => span,
+            _ => {
+                flush(group.take(), &mut out);
+                continue;
+            }
+        };
+        let Some(kind) = span.decoration.as_deref() else {
+            flush(group.take(), &mut out);
+            continue;
+        };
+        let joins = group.as_ref().is_some_and(|&(k, first, _, _, end, _)| {
+            k == kind
+                && first.color == span.color
+                && (first.y_baseline - span.y_baseline).abs() < EPS
+                && (end - span.x).abs() < EPS
+        });
+        if joins {
+            let g = group.as_mut().expect("joined a group");
+            if span.font_size > g.2.font_size {
+                g.2 = span;
+            }
+            g.3 += span.width;
+            g.4 = span.x + span.width;
+            g.5 = idx;
+        } else {
+            flush(group.take(), &mut out);
+            group = Some((kind, span, span, span.width, span.x + span.width, idx));
+        }
+    }
+    flush(group, &mut out);
+    out
 }
 
 /// Appends `v` as two uppercase hex digits.
@@ -318,7 +397,8 @@ pub fn render_pdf(
         let mut cur_stroke: Option<(f32, f32, f32)> = None;
         let mut cur_line_width: Option<f32> = None;
         let mut cur_font: Option<(usize, f32)> = None;
-        for item in &page.items {
+        let decorations = decoration_groups(&page.items);
+        for (item_idx, item) in page.items.iter().enumerate() {
             let span = match item {
                 PageItem::Text(span) => span,
                 PageItem::Line(l) => {
@@ -506,22 +586,12 @@ pub fn render_pdf(
             }
             content.end_text();
 
-            if let Some(ref dec) = span.decoration {
-                let line_y = match dec.as_str() {
-                    "underline" => Some(pdf_y - span.font_size * 0.12),
-                    "lineThrough" => Some(pdf_y + span.font_size * 0.3),
-                    "overline" => Some(pdf_y + span.ascender * 0.95),
-                    _ => None,
-                };
-                if let Some(ly) = line_y {
-                    content.save_state();
-                    content.set_stroke_rgb(span.color.r, span.color.g, span.color.b);
-                    content.set_line_width((span.font_size * 0.06).max(0.5));
-                    content.move_to(span.x, ly);
-                    content.line_to(span.x + span.width, ly);
-                    content.stroke();
-                    content.restore_state();
-                }
+            if let Some(d) = decorations.get(&item_idx) {
+                content.save_state();
+                content.set_fill_rgb(d.color.r, d.color.g, d.color.b);
+                content.rect(d.x, page_h - d.y - d.thickness / 2.0, d.width, d.thickness);
+                content.fill_nonzero();
+                content.restore_state();
             }
         }
 

@@ -1,0 +1,45 @@
+{
+  "styles": {
+    "spaced": { "marginTop": 12, "marginLeft": 30 },
+    "boxed": { "margin": [5, 5, 5, 5] },
+    "boxedTop": { "marginTop": 20 }
+  },
+  "footer": { "text": "Footer with marginTop", "marginTop": 10, "alignment": "center" },
+  "content": [
+    { "text": "Heading with marginBottom", "fontSize": 14, "bold": true, "marginBottom": 8 },
+    { "text": "Paragraph with marginLeft and marginRight that wraps over more than one line so the narrower width shows.", "marginLeft": 40, "marginRight": 60 },
+    { "text": "Style with single sides", "style": "spaced" },
+    { "text": "Style margin, then a style with marginTop", "style": ["boxed", "boxedTop"] },
+    { "text": "Node margin wins over marginTop", "margin": [0, 4, 0, 4], "marginTop": 30 },
+    { "text": "Node marginTop on top of a style margin", "style": "boxed", "marginTop": 16 },
+    {
+      "table": {
+        "widths": ["35%", "*"],
+        "body": [["35% column", "Star column"], ["Left", "Right"]]
+      }
+    },
+    {
+      "table": {
+        "widths": ["20%", "30%", "*", "15%"],
+        "body": [["20%", "30%", "star", "15%"]]
+      },
+      "marginTop": 10
+    },
+    {
+      "layout": "noBorders",
+      "table": { "widths": ["50%", "50%"], "body": [["Half", "Half"]] },
+      "marginTop": 10
+    },
+    {
+      "table": { "widths": ["40%"], "body": [["Single 40% column"]] },
+      "marginTop": 10
+    },
+    {
+      "columns": [
+        { "width": "30%", "text": "Columns use the plain percentage of the width." },
+        { "width": "*", "text": "Star column next to it." }
+      ],
+      "marginTop": 10
+    }
+  ]
+}

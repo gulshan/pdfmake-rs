@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use ttf_parser::Face;
 
@@ -8,15 +9,16 @@ use crate::vfs::VirtualFileSystem;
 use crate::PdfMakeError;
 
 /// A font family mapping style variants to VFS file names (or paths).
-#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct FontFamily {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub normal: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub bold: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub italics: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub bolditalics: Option<String>,
 }
 

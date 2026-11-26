@@ -14,7 +14,7 @@ default = ["svg"]
 svg = ["pdfmake-core/svg"]
 
 [dependencies]
-pdfmake-core = { path = "../pdfmake-core", default-features = false, features = ["std"] }
+pdfmake-core = { path = "../pdfmake-core", default-features = false, features = ["std", "serde"] }
 wasm-bindgen = "0.2"
 serde = { workspace = true }
 serde-wasm-bindgen = "0.6"

@@ -1,0 +1,999 @@
+//! Typed builders for writing documents in Rust, without JSON.
+//!
+//! They produce the same [`DocumentDefinition`] that a JSON document deserializes to, so
+//! layout and output are identical either way. Lists of nodes of different types (content,
+//! stacks, columns, table rows, text spans) are written with [`nodes!`].
+//!
+//! ```
+//! use pdfmake_core::build::*;
+//!
+//! let doc = DocumentDefinition::new()
+//!     .page_size(PageSize::A4)
+//!     .default_style(Style::new().font_size(10.0))
+//!     .footer_fn(|p| {
+//!         text(format!("Page {} of {}", p.current_page, p.page_count))
+//!             .center()
+//!             .font_size(8.0)
+//!     })
+//!     .content(nodes![
+//!         text("Invoice").font_size(18.0).bold(),
+//!         text(nodes!["Due ", text("2026-08-16").bold()]).color(Color::hex(0x646464)),
+//!         table([Dimension::Star, Dimension::Auto])
+//!             .header_row(["Item", "Amount"].map(|h| text(h).bold()))
+//!             .row(nodes!["Consulting", text("120.00").right()])
+//!             .layout(TableLayoutSpec::light_horizontal_lines())
+//!             .margin_top(12.0),
+//!     ]);
+//! # let pdf = pdfmake_core::PdfMake::new().render(&doc).unwrap();
+//! # assert_eq!(pdf.page_count(), 1);
+//! ```
+use std::sync::Arc;
+
+pub use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
+pub use crate::model::{
+    Alignment, CanvasColor, CanvasDash, CanvasKind, CanvasPoint, CanvasVector, Color, ColorSpec,
+    ContentInput, ContentNode, ContentObject, CornerRadius, Decoration, Dimension,
+    DocumentDefinition, DocumentInfo, DynamicContent, Func, ImageCover, ImageSource,
+    InlineTableLayout, LayoutColor, LayoutNumber, LineCap, LineJoin, ListSeparator, ListType,
+    PageBreak, PageBreakBefore, PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec,
+    PdfPermissions, Style, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
+};
+pub use crate::{nodes, row};
+
+/// `vec![ContentNode::from(a), ContentNode::from(b), ...]`: a list of nodes of different types
+/// (a table row, text spans, stack items).
+#[macro_export]
+macro_rules! nodes {
+    ($($x:expr),* $(,)?) => {
+        ::std::vec![$($crate::model::ContentNode::from($x)),*]
+    };
+}
+
+/// Same as [`nodes!`], for table rows.
+#[macro_export]
+macro_rules! row {
+    ($($x:expr),* $(,)?) => {
+        $crate::nodes![$($x),*]
+    };
+}
+
+/// A content object under construction. Converts into [`ContentNode`].
+#[derive(Debug, Clone, Default)]
+pub struct Node(pub Box<ContentObject>);
+
+/// A table under construction. Converts into [`ContentNode`].
+#[derive(Debug, Clone)]
+pub struct Table(Node);
+
+fn collect<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Vec<ContentNode> {
+    items.into_iter().map(Into::into).collect()
+}
+
+fn node(f: impl FnOnce(&mut ContentObject)) -> Node {
+    let mut n = Node::default();
+    f(&mut n.0);
+    n
+}
+
+/// Text: a string, a number, or spans (`nodes!["plain ", text("bold").bold()]`).
+pub fn text(content: impl Into<ContentNode>) -> Node {
+    node(|o| o.text = Some(Box::new(content.into())))
+}
+
+/// Nodes one below the other.
+pub fn stack<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
+    node(|o| o.stack = Some(collect(items)))
+}
+
+/// Nodes side by side (set each column's `width`; the default is `*`).
+pub fn columns<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
+    node(|o| o.columns = Some(collect(items)))
+}
+
+/// Bulleted list.
+pub fn ul<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
+    node(|o| o.ul = Some(collect(items)))
+}
+
+/// Numbered list.
+pub fn ol<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
+    node(|o| o.ol = Some(collect(items)))
+}
+
+/// Image: a data URL, a VFS file name, or a name from the document's `images`.
+pub fn image(src: impl Into<String>) -> Node {
+    node(|o| o.image = Some(src.into()))
+}
+
+/// SVG markup.
+pub fn svg(markup: impl Into<String>) -> Node {
+    node(|o| o.svg = Some(markup.into()))
+}
+
+/// Vector drawing (see [`CanvasVector::rect`] and the other constructors).
+pub fn canvas(vectors: impl IntoIterator<Item = CanvasVector>) -> Node {
+    node(|o| o.canvas = Some(vectors.into_iter().collect()))
+}
+
+/// A table with these column widths; add rows with [`Table::row`].
+pub fn table<D: Into<Dimension>>(widths: impl IntoIterator<Item = D>) -> Table {
+    Table(node(|o| {
+        o.table = Some(TableDefinition {
+            widths: Some(TableWidths::PerColumn(
+                widths.into_iter().map(Into::into).collect(),
+            )),
+            ..Default::default()
+        })
+    }))
+}
+
+/// Empty text with a page break after it.
+pub fn page_break() -> Node {
+    text("").page_break_after()
+}
+
+impl From<Node> for ContentNode {
+    fn from(n: Node) -> Self {
+        ContentNode::Object(n.0)
+    }
+}
+
+impl From<Table> for ContentNode {
+    fn from(t: Table) -> Self {
+        t.0.into()
+    }
+}
+
+/// Style and node properties shared by [`Node`] and [`Table`].
+pub trait Styled: Sized {
+    fn object_mut(&mut self) -> &mut ContentObject;
+
+    /// Sets any property directly.
+    fn with(mut self, f: impl FnOnce(&mut ContentObject)) -> Self {
+        f(self.object_mut());
+        self
+    }
+
+    /// Adds a named style (from the document's `styles`).
+    fn style(self, name: impl Into<String>) -> Self {
+        self.with(|o| {
+            let name = name.into();
+            o.style = Some(match o.style.take() {
+                None => StyleRef::Single(name),
+                Some(StyleRef::Single(first)) => StyleRef::Multiple(vec![first, name]),
+                Some(StyleRef::Multiple(mut names)) => {
+                    names.push(name);
+                    StyleRef::Multiple(names)
+                }
+            })
+        })
+    }
+    fn font(self, family: impl Into<String>) -> Self {
+        self.with(|o| o.font = Some(family.into()))
+    }
+    fn font_size(self, size: f32) -> Self {
+        self.with(|o| o.font_size = Some(size))
+    }
+    fn bold(self) -> Self {
+        self.with(|o| o.bold = Some(true))
+    }
+    fn italics(self) -> Self {
+        self.with(|o| o.italics = Some(true))
+    }
+    fn color(self, color: impl Into<ColorSpec>) -> Self {
+        self.with(|o| o.color = Some(color.into()))
+    }
+    /// Text background color.
+    fn background(self, color: impl Into<ColorSpec>) -> Self {
+        self.with(|o| {
+            let css = ContentNode::Text(color.into().to_css());
+            o.background = Some(Some(DynamicContent::Static(ContentInput::Single(
+                Box::new(css),
+            ))))
+        })
+    }
+    fn alignment(self, alignment: Alignment) -> Self {
+        self.with(|o| o.alignment = Some(alignment))
+    }
+    fn left(self) -> Self {
+        self.alignment(Alignment::Left)
+    }
+    fn center(self) -> Self {
+        self.alignment(Alignment::Center)
+    }
+    fn right(self) -> Self {
+        self.alignment(Alignment::Right)
+    }
+    fn justify(self) -> Self {
+        self.alignment(Alignment::Justify)
+    }
+    fn line_height(self, factor: f32) -> Self {
+        self.with(|o| o.line_height = Some(factor))
+    }
+    fn character_spacing(self, spacing: f32) -> Self {
+        self.with(|o| o.character_spacing = Some(spacing))
+    }
+    fn opacity(self, opacity: f32) -> Self {
+        self.with(|o| o.opacity = Some(opacity))
+    }
+    fn decoration(self, decoration: Decoration) -> Self {
+        self.with(|o| o.decoration = Some(decoration))
+    }
+    fn underline(self) -> Self {
+        self.decoration(Decoration::Underline)
+    }
+    fn line_through(self) -> Self {
+        self.decoration(Decoration::LineThrough)
+    }
+    fn overline(self) -> Self {
+        self.decoration(Decoration::Overline)
+    }
+    fn leading_indent(self, indent: f32) -> Self {
+        self.with(|o| o.leading_indent = Some(indent))
+    }
+    fn preserve_leading_spaces(self) -> Self {
+        self.with(|o| o.preserve_leading_spaces = Some(true))
+    }
+
+    /// `margin`: one value, `[horizontal, vertical]` or `[left, top, right, bottom]`.
+    fn margin(self, margin: impl Into<PageMarginsSpec>) -> Self {
+        self.with(|o| o.margin = Some(margin.into()))
+    }
+    fn margin_left(self, v: f32) -> Self {
+        self.with(|o| o.margin_left = Some(v))
+    }
+    fn margin_top(self, v: f32) -> Self {
+        self.with(|o| o.margin_top = Some(v))
+    }
+    fn margin_right(self, v: f32) -> Self {
+        self.with(|o| o.margin_right = Some(v))
+    }
+    fn margin_bottom(self, v: f32) -> Self {
+        self.with(|o| o.margin_bottom = Some(v))
+    }
+
+    /// Column width, or image/SVG width.
+    fn width(self, width: impl Into<Dimension>) -> Self {
+        self.with(|o| o.width = Some(width.into()))
+    }
+    fn height(self, height: impl Into<Dimension>) -> Self {
+        self.with(|o| o.height = Some(height.into()))
+    }
+
+    fn page_break_before(self) -> Self {
+        self.with(|o| o.page_break = Some(PageBreak::Before))
+    }
+    fn page_break_after(self) -> Self {
+        self.with(|o| o.page_break = Some(PageBreak::After))
+    }
+    /// Keeps the node on one page when it fits.
+    fn unbreakable(self) -> Self {
+        self.with(|o| o.unbreakable = Some(true))
+    }
+    /// Node id: `pageBreakBefore` node info, and the target of `link_to_destination`.
+    fn id(self, id: impl Into<String>) -> Self {
+        self.with(|o| o.id = Some(id.into()))
+    }
+    fn headline_level(self, level: u32) -> Self {
+        self.with(|o| o.headline_level = Some(level))
+    }
+
+    fn link(self, url: impl Into<String>) -> Self {
+        self.with(|o| o.link = Some(url.into()))
+    }
+    /// Link to a page (1-based).
+    fn link_to_page(self, page: u32) -> Self {
+        self.with(|o| o.link_to_page = Some(page as f64))
+    }
+    /// Link to the node with this [`id`](Styled::id).
+    fn link_to_destination(self, id: impl Into<String>) -> Self {
+        self.with(|o| o.link_to_destination = Some(id.into()))
+    }
+
+    // Table cell properties
+    fn col_span(self, n: usize) -> Self {
+        self.with(|o| o.col_span = Some(n))
+    }
+    fn row_span(self, n: usize) -> Self {
+        self.with(|o| o.row_span = Some(n))
+    }
+    fn fill_color(self, color: impl Into<ColorSpec>) -> Self {
+        self.with(|o| o.fill_color = Some(color.into()))
+    }
+    fn fill_opacity(self, opacity: f32) -> Self {
+        self.with(|o| o.fill_opacity = Some(opacity))
+    }
+    /// Cell borders: `[left, top, right, bottom]`.
+    fn border(self, sides: [bool; 4]) -> Self {
+        self.with(|o| o.border = Some(sides))
+    }
+    /// Cell border colors: `[left, top, right, bottom]`.
+    fn border_color(self, colors: [Option<ColorSpec>; 4]) -> Self {
+        self.with(|o| o.border_color = Some(colors))
+    }
+}
+
+impl Styled for Node {
+    fn object_mut(&mut self) -> &mut ContentObject {
+        &mut self.0
+    }
+}
+
+impl Styled for Table {
+    fn object_mut(&mut self) -> &mut ContentObject {
+        &mut self.0 .0
+    }
+}
+
+/// Properties of particular node kinds.
+impl Node {
+    pub fn into_node(self) -> ContentNode {
+        self.into()
+    }
+
+    /// Columns: space between columns.
+    pub fn column_gap(self, gap: f32) -> Self {
+        self.with(|o| o.column_gap = Some(gap))
+    }
+
+    /// Lists: marker type (on a list item: that item's marker).
+    pub fn list_type(self, kind: ListType) -> Self {
+        self.with(|o| {
+            if o.ul.is_some() || o.ol.is_some() {
+                o.list_type = Some(kind)
+            } else {
+                o.item_list_type = Some(kind)
+            }
+        })
+    }
+    pub fn marker_color(self, color: impl Into<ColorSpec>) -> Self {
+        self.with(|o| o.marker_color = Some(color.into()))
+    }
+    /// Numbered lists: first number.
+    pub fn start(self, n: i32) -> Self {
+        self.with(|o| o.start = Some(n))
+    }
+    pub fn reversed(self) -> Self {
+        self.with(|o| o.reversed = Some(true))
+    }
+    /// Numbered lists: text after the number (`"."` by default), or `(prefix, suffix)`.
+    pub fn separator(self, separator: ListSeparator) -> Self {
+        self.with(|o| o.separator = Some(separator))
+    }
+    /// Numbered list item: its number.
+    pub fn counter(self, n: i32) -> Self {
+        self.with(|o| o.counter = Some(n))
+    }
+
+    /// Images and SVGs: fit inside `width` x `height`, keeping the aspect ratio.
+    pub fn fit(self, width: f32, height: f32) -> Self {
+        self.with(|o| o.fit = Some([width, height]))
+    }
+    /// Images and SVGs: fill `width` x `height` and clip.
+    pub fn cover(self, width: f32, height: f32) -> Self {
+        self.with(|o| {
+            o.cover = Some(ImageCover {
+                width: Some(width),
+                height: Some(height),
+                ..Default::default()
+            })
+        })
+    }
+    pub fn max_width(self, v: f32) -> Self {
+        self.with(|o| o.max_width = Some(v))
+    }
+    pub fn max_height(self, v: f32) -> Self {
+        self.with(|o| o.max_height = Some(v))
+    }
+    pub fn min_width(self, v: f32) -> Self {
+        self.with(|o| o.min_width = Some(v))
+    }
+    pub fn min_height(self, v: f32) -> Self {
+        self.with(|o| o.min_height = Some(v))
+    }
+}
+
+impl Table {
+    fn def(&mut self) -> &mut TableDefinition {
+        self.0 .0.table.get_or_insert_with(Default::default)
+    }
+
+    fn edit(mut self, f: impl FnOnce(&mut TableDefinition)) -> Self {
+        f(self.def());
+        self
+    }
+
+    /// Adds a row and counts it as a header row (repeated on every page).
+    pub fn header_row<T: Into<ContentNode>>(self, cells: impl IntoIterator<Item = T>) -> Self {
+        self.edit(|t| {
+            t.body.push(collect(cells));
+            t.header_rows = Some(t.header_rows.unwrap_or(0) + 1);
+        })
+    }
+
+    pub fn row<T: Into<ContentNode>>(self, cells: impl IntoIterator<Item = T>) -> Self {
+        self.edit(|t| t.body.push(collect(cells)))
+    }
+
+    pub fn rows<R, T>(self, rows: impl IntoIterator<Item = R>) -> Self
+    where
+        R: IntoIterator<Item = T>,
+        T: Into<ContentNode>,
+    {
+        self.edit(|t| t.body.extend(rows.into_iter().map(collect)))
+    }
+
+    pub fn header_rows(self, n: usize) -> Self {
+        self.edit(|t| t.header_rows = Some(n))
+    }
+    pub fn keep_with_header_rows(self, n: usize) -> Self {
+        self.edit(|t| t.keep_with_header_rows = Some(n))
+    }
+    pub fn dont_break_rows(self) -> Self {
+        self.edit(|t| t.dont_break_rows = Some(true))
+    }
+    /// Minimum row heights.
+    pub fn heights(self, heights: TableHeights) -> Self {
+        self.edit(|t| t.heights = Some(heights))
+    }
+    /// Minimum height of each row from a closure `(row, table)`.
+    pub fn heights_fn(
+        self,
+        f: impl Fn(usize, &TableNodeInfo) -> f32 + Send + Sync + 'static,
+    ) -> Self {
+        self.heights(TableHeights::Fn(Func(Arc::new(move |r, t, _| f(r, t)))))
+    }
+
+    /// Lines and paddings: a built-in or registered layout name, or an inline layout.
+    pub fn layout(self, layout: impl Into<TableLayoutSpec>) -> Self {
+        self.with(|o| o.layout = Some(layout.into()))
+    }
+}
+
+impl TableLayoutSpec {
+    pub fn named(name: impl Into<String>) -> Self {
+        Self::Name(name.into())
+    }
+    pub fn no_borders() -> Self {
+        Self::named("noBorders")
+    }
+    pub fn header_line_only() -> Self {
+        Self::named("headerLineOnly")
+    }
+    pub fn light_horizontal_lines() -> Self {
+        Self::named("lightHorizontalLines")
+    }
+}
+
+impl From<&str> for TableLayoutSpec {
+    fn from(name: &str) -> Self {
+        Self::named(name)
+    }
+}
+
+impl From<InlineTableLayout> for TableLayoutSpec {
+    fn from(layout: InlineTableLayout) -> Self {
+        Self::Inline(Box::new(layout))
+    }
+}
+
+impl From<f32> for LayoutNumber {
+    fn from(v: f32) -> Self {
+        Self::Static(v)
+    }
+}
+
+impl LayoutNumber {
+    /// `(index, table, column)`; `column` is set only for `fillOpacity`.
+    pub fn func(
+        f: impl Fn(usize, &TableNodeInfo, Option<usize>) -> f32 + Send + Sync + 'static,
+    ) -> Self {
+        Self::Fn(Func(Arc::new(f)))
+    }
+}
+
+impl From<ColorSpec> for LayoutColor {
+    fn from(c: ColorSpec) -> Self {
+        Self::Static(Some(c))
+    }
+}
+
+impl From<Color> for LayoutColor {
+    fn from(c: Color) -> Self {
+        Self::Static(Some(c.into()))
+    }
+}
+
+impl From<&str> for LayoutColor {
+    fn from(c: &str) -> Self {
+        Self::Static(Some(c.into()))
+    }
+}
+
+impl LayoutColor {
+    /// No line or fill.
+    pub fn none() -> Self {
+        Self::Static(None)
+    }
+
+    /// `(index, table, column)`; `column` is set only for `fillColor`.
+    pub fn func(
+        f: impl Fn(usize, &TableNodeInfo, Option<usize>) -> Option<Color> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Fn(Func(Arc::new(f)))
+    }
+}
+
+/// Inline table layout: `InlineTableLayout::new().h_line_width(0.5).padding_left(LayoutNumber::func(...))`.
+impl InlineTableLayout {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn h_line_width(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.h_line_width = Some(v.into());
+        self
+    }
+    pub fn v_line_width(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.v_line_width = Some(v.into());
+        self
+    }
+    pub fn h_line_color(mut self, v: impl Into<LayoutColor>) -> Self {
+        self.h_line_color = Some(v.into());
+        self
+    }
+    pub fn v_line_color(mut self, v: impl Into<LayoutColor>) -> Self {
+        self.v_line_color = Some(v.into());
+        self
+    }
+    pub fn padding_left(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.padding_left = Some(v.into());
+        self
+    }
+    pub fn padding_right(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.padding_right = Some(v.into());
+        self
+    }
+    pub fn padding_top(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.padding_top = Some(v.into());
+        self
+    }
+    pub fn padding_bottom(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.padding_bottom = Some(v.into());
+        self
+    }
+    /// All four paddings.
+    pub fn padding(self, v: f32) -> Self {
+        self.padding_left(v)
+            .padding_right(v)
+            .padding_top(v)
+            .padding_bottom(v)
+    }
+    pub fn fill_color(mut self, v: impl Into<LayoutColor>) -> Self {
+        self.fill_color = Some(v.into());
+        self
+    }
+    pub fn fill_opacity(mut self, v: impl Into<LayoutNumber>) -> Self {
+        self.fill_opacity = Some(v.into());
+        self
+    }
+    pub fn default_border(mut self, on: bool) -> Self {
+        self.default_border = Some(on);
+        self
+    }
+}
+
+impl Dimension {
+    /// A percentage of the available width.
+    pub fn percent(p: f32) -> Self {
+        Self::Percent(p)
+    }
+}
+
+impl From<f32> for PageMarginsSpec {
+    fn from(v: f32) -> Self {
+        Self::Uniform(v)
+    }
+}
+
+impl From<[f32; 2]> for PageMarginsSpec {
+    fn from(v: [f32; 2]) -> Self {
+        Self::Pair(v)
+    }
+}
+
+impl From<[f32; 4]> for PageMarginsSpec {
+    fn from(v: [f32; 4]) -> Self {
+        Self::Quad(v)
+    }
+}
+
+impl From<PageSize> for PageSizeSpec {
+    fn from(s: PageSize) -> Self {
+        Self::Custom {
+            width: s.width,
+            height: Some(s.height),
+        }
+    }
+}
+
+impl From<&str> for PageSizeSpec {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_owned())
+    }
+}
+
+impl PageSize {
+    pub const A3: Self = Self {
+        width: 841.89,
+        height: 1190.55,
+    };
+    pub const A4: Self = Self::a4();
+    pub const A5: Self = Self {
+        width: 419.53,
+        height: 595.28,
+    };
+    pub const LETTER: Self = Self::letter();
+    pub const LEGAL: Self = Self {
+        width: 612.0,
+        height: 1008.0,
+    };
+    pub const TABLOID: Self = Self {
+        width: 792.0,
+        height: 1224.0,
+    };
+}
+
+/// Header, footer and background closures may return a node, an `Option` of one, or text.
+pub trait IntoPageContent {
+    fn into_page_content(self) -> Option<ContentNode>;
+}
+
+impl<T: Into<ContentNode>> IntoPageContent for T {
+    fn into_page_content(self) -> Option<ContentNode> {
+        Some(self.into())
+    }
+}
+
+impl<T: Into<ContentNode>> IntoPageContent for Option<T> {
+    fn into_page_content(self) -> Option<ContentNode> {
+        self.map(Into::into)
+    }
+}
+
+fn page_fn<N: IntoPageContent>(
+    f: impl Fn(&PageInfo) -> N + Send + Sync + 'static,
+) -> Option<DynamicContent> {
+    Some(DynamicContent::func(move |p| f(p).into_page_content()))
+}
+
+fn page_static(content: impl Into<ContentNode>) -> Option<DynamicContent> {
+    Some(DynamicContent::Static(ContentInput::Single(Box::new(
+        content.into(),
+    ))))
+}
+
+/// Document builder: `DocumentDefinition::new().page_size(PageSize::A4).content([...])`.
+impl DocumentDefinition {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Replaces the content.
+    pub fn content<T: Into<ContentNode>>(mut self, nodes: impl IntoIterator<Item = T>) -> Self {
+        self.content = nodes.into_iter().collect();
+        self
+    }
+
+    /// Appends one node to the content.
+    pub fn push(mut self, node: impl Into<ContentNode>) -> Self {
+        let node = node.into();
+        match &mut self.content {
+            ContentInput::List(nodes) => nodes.push(node),
+            ContentInput::Single(first) => {
+                let first = std::mem::replace(first.as_mut(), ContentNode::empty());
+                self.content = ContentInput::List(vec![first, node]);
+            }
+        }
+        self
+    }
+
+    /// A [`PageSize`] constant, a custom `PageSize { width, height }`, or a name like `"A4"`.
+    pub fn page_size(mut self, size: impl Into<PageSizeSpec>) -> Self {
+        self.page_size = Some(size.into());
+        self
+    }
+    pub fn page_orientation(mut self, orientation: PageOrientation) -> Self {
+        self.page_orientation = Some(orientation);
+        self
+    }
+    pub fn landscape(self) -> Self {
+        self.page_orientation(PageOrientation::Landscape)
+    }
+    /// One value, `[horizontal, vertical]` or `[left, top, right, bottom]`.
+    pub fn page_margins(mut self, margins: impl Into<PageMarginsSpec>) -> Self {
+        self.page_margins = Some(margins.into());
+        self
+    }
+    pub fn default_style(mut self, style: Style) -> Self {
+        self.default_style = Some(style);
+        self
+    }
+    /// A named style, used with [`Styled::style`].
+    pub fn style(mut self, name: impl Into<String>, style: Style) -> Self {
+        self.styles
+            .get_or_insert_with(Default::default)
+            .insert(name.into(), style);
+        self
+    }
+    /// A named image, used with [`image`]: a data URL, a VFS file name, or a URL.
+    pub fn image(mut self, name: impl Into<String>, src: impl Into<String>) -> Self {
+        self.images
+            .get_or_insert_with(Default::default)
+            .insert(name.into(), ImageSource::Url(src.into()));
+        self
+    }
+
+    /// The same header on every page.
+    pub fn header(mut self, content: impl Into<ContentNode>) -> Self {
+        self.header = page_static(content);
+        self
+    }
+    /// A header made for each page.
+    pub fn header_fn<N: IntoPageContent>(
+        mut self,
+        f: impl Fn(&PageInfo) -> N + Send + Sync + 'static,
+    ) -> Self {
+        self.header = page_fn(f);
+        self
+    }
+    pub fn footer(mut self, content: impl Into<ContentNode>) -> Self {
+        self.footer = page_static(content);
+        self
+    }
+    /// A footer made for each page, e.g. page numbers.
+    pub fn footer_fn<N: IntoPageContent>(
+        mut self,
+        f: impl Fn(&PageInfo) -> N + Send + Sync + 'static,
+    ) -> Self {
+        self.footer = page_fn(f);
+        self
+    }
+    pub fn background(mut self, content: impl Into<ContentNode>) -> Self {
+        self.background = page_static(content);
+        self
+    }
+    pub fn background_fn<N: IntoPageContent>(
+        mut self,
+        f: impl Fn(&PageInfo) -> N + Send + Sync + 'static,
+    ) -> Self {
+        self.background = page_fn(f);
+        self
+    }
+    /// pdfmake's `pageBreakBefore`: `true` puts the current node on a new page.
+    pub fn page_break_before_fn(
+        mut self,
+        f: impl for<'a> Fn(&PageBreakContext<'a>) -> bool + Send + Sync + 'static,
+    ) -> Self {
+        self.page_break_before = Some(PageBreakBefore::func(f));
+        self
+    }
+
+    pub fn info(mut self, info: DocumentInfo) -> Self {
+        self.info = Some(info);
+        self
+    }
+    pub fn title(mut self, title: impl Into<String>) -> Self {
+        self.info.get_or_insert_with(Default::default).title = Some(title.into());
+        self
+    }
+    pub fn author(mut self, author: impl Into<String>) -> Self {
+        self.info.get_or_insert_with(Default::default).author = Some(author.into());
+        self
+    }
+    pub fn compress(mut self, on: bool) -> Self {
+        self.compress = Some(on);
+        self
+    }
+    /// Encrypts the PDF; viewers ask for this password.
+    pub fn user_password(mut self, password: impl Into<String>) -> Self {
+        self.user_password = Some(password.into());
+        self
+    }
+    pub fn owner_password(mut self, password: impl Into<String>) -> Self {
+        self.owner_password = Some(password.into());
+        self
+    }
+    pub fn permissions(mut self, permissions: PdfPermissions) -> Self {
+        self.permissions = Some(permissions);
+        self
+    }
+}
+
+/// Style builder: `Style::new().font_size(10.0).bold()`.
+impl Style {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn font(mut self, family: impl Into<String>) -> Self {
+        self.font = Some(family.into());
+        self
+    }
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.font_size = Some(size);
+        self
+    }
+    pub fn bold(mut self) -> Self {
+        self.bold = Some(true);
+        self
+    }
+    pub fn italics(mut self) -> Self {
+        self.italics = Some(true);
+        self
+    }
+    pub fn color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+    pub fn background(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.background = Some(color.into());
+        self
+    }
+    pub fn alignment(mut self, alignment: Alignment) -> Self {
+        self.alignment = Some(alignment);
+        self
+    }
+    pub fn line_height(mut self, factor: f32) -> Self {
+        self.line_height = Some(factor);
+        self
+    }
+    pub fn character_spacing(mut self, spacing: f32) -> Self {
+        self.character_spacing = Some(spacing);
+        self
+    }
+    pub fn margin(mut self, margin: impl Into<PageMarginsSpec>) -> Self {
+        self.margin = Some(margin.into());
+        self
+    }
+    pub fn margin_left(mut self, v: f32) -> Self {
+        self.margin_left = Some(v);
+        self
+    }
+    pub fn margin_top(mut self, v: f32) -> Self {
+        self.margin_top = Some(v);
+        self
+    }
+    pub fn margin_right(mut self, v: f32) -> Self {
+        self.margin_right = Some(v);
+        self
+    }
+    pub fn margin_bottom(mut self, v: f32) -> Self {
+        self.margin_bottom = Some(v);
+        self
+    }
+    pub fn column_gap(mut self, gap: f32) -> Self {
+        self.column_gap = Some(gap);
+        self
+    }
+    pub fn decoration(mut self, decoration: Decoration) -> Self {
+        self.decoration = Some(decoration);
+        self
+    }
+    pub fn link(mut self, url: impl Into<String>) -> Self {
+        self.link = Some(url.into());
+        self
+    }
+}
+
+/// Canvas vectors: `CanvasVector::rect(0.0, 0.0, 100.0, 20.0).color(Color::hex(0xeeeeee))`.
+impl CanvasVector {
+    fn new(kind: CanvasKind) -> Self {
+        Self {
+            kind,
+            ..Default::default()
+        }
+    }
+    pub fn rect(x: f32, y: f32, w: f32, h: f32) -> Self {
+        Self {
+            x: Some(x),
+            y: Some(y),
+            w: Some(w),
+            h: Some(h),
+            ..Self::new(CanvasKind::Rect)
+        }
+    }
+    /// Centre `(x, y)` and radii.
+    pub fn ellipse(x: f32, y: f32, r1: f32, r2: f32) -> Self {
+        Self {
+            x: Some(x),
+            y: Some(y),
+            r1: Some(r1),
+            r2: Some(r2),
+            ..Self::new(CanvasKind::Ellipse)
+        }
+    }
+    pub fn line(x1: f32, y1: f32, x2: f32, y2: f32) -> Self {
+        Self {
+            x1: Some(x1),
+            y1: Some(y1),
+            x2: Some(x2),
+            y2: Some(y2),
+            ..Self::new(CanvasKind::Line)
+        }
+    }
+    pub fn polyline(points: impl IntoIterator<Item = (f32, f32)>) -> Self {
+        Self {
+            points: Some(
+                points
+                    .into_iter()
+                    .map(|(x, y)| CanvasPoint { x, y })
+                    .collect(),
+            ),
+            ..Self::new(CanvasKind::Polyline)
+        }
+    }
+    /// SVG path data, in page coordinates (like pdfmake).
+    pub fn path(d: impl Into<String>) -> Self {
+        Self {
+            d: Some(d.into()),
+            ..Self::new(CanvasKind::Path)
+        }
+    }
+
+    /// Rect corner radius.
+    pub fn radius(mut self, r: f32) -> Self {
+        self.r = Some(CornerRadius::All(r));
+        self
+    }
+    /// Polyline: close the shape.
+    pub fn closed(mut self) -> Self {
+        self.close_path = Some(true);
+        self
+    }
+    /// Fill color.
+    pub fn color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.color = Some(CanvasColor::Color(color.into()));
+        self
+    }
+    /// Stroke color.
+    pub fn line_color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.line_color = Some(color.into());
+        self
+    }
+    pub fn line_width(mut self, width: f32) -> Self {
+        self.line_width = Some(width);
+        self
+    }
+    pub fn fill_opacity(mut self, opacity: f32) -> Self {
+        self.fill_opacity = Some(opacity);
+        self
+    }
+    pub fn stroke_opacity(mut self, opacity: f32) -> Self {
+        self.stroke_opacity = Some(opacity);
+        self
+    }
+    /// Dashed stroke: dash length and gap.
+    pub fn dash(mut self, length: f32, space: f32) -> Self {
+        self.dash = Some(CanvasDash {
+            length,
+            space: Some(space),
+            phase: None,
+        });
+        self
+    }
+    pub fn line_join(mut self, join: LineJoin) -> Self {
+        self.line_join = Some(join);
+        self
+    }
+    pub fn line_cap(mut self, cap: LineCap) -> Self {
+        self.line_cap = Some(cap);
+        self
+    }
+    /// Horizontal gradient (rect and ellipse), evenly spaced stops.
+    pub fn linear_gradient<C: Into<ColorSpec>>(
+        mut self,
+        colors: impl IntoIterator<Item = C>,
+    ) -> Self {
+        self.linear_gradient = Some(colors.into_iter().map(Into::into).collect());
+        self
+    }
+}

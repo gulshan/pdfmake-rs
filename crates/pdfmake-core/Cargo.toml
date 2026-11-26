@@ -9,14 +9,16 @@ keywords = ["pdf", "pdfmake", "layout"]
 categories = ["text-processing"]
 
 [features]
-default = ["std", "svg"]
+default = ["std", "svg", "serde"]
 std = []
+# Serialize/Deserialize for the document model (JSON documents, strict mode)
+serde = ["dep:serde", "dep:serde_ignored"]
 # SVG support via svg2pdf/usvg (adds noticeable .wasm size)
 svg = ["dep:svg2pdf"]
 
 [dependencies]
-serde.workspace = true
-serde_ignored.workspace = true
+serde = { workspace = true, optional = true }
+serde_ignored = { workspace = true, optional = true }
 thiserror.workspace = true
 pdf-writer.workspace = true
 ttf-parser.workspace = true

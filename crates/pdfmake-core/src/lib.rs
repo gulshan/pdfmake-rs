@@ -1,3 +1,4 @@
+pub mod build;
 pub mod callbacks;
 pub mod encrypt;
 pub mod fonts;
@@ -13,19 +14,21 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use base64::Engine;
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 pub use callbacks::{
-    CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
+    CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, PageInfo, StartPosition,
     TableNodeInfo,
 };
 pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontSource, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
-    Alignment, CallbackId, CallbackRef, Color, ContentInput, ContentNode, ContentObject, Dimension,
-    DocumentDefinition, DocumentInfo, DynamicContent, ImageCover, ImageSource, InheritKeyword,
-    Inheritable, InlineTableLayout, LayoutColor, LayoutNumber, ListSeparator, PageBreak,
+    Alignment, CallbackId, CallbackRef, CanvasKind, Color, ColorSpec, ContentInput, ContentNode,
+    ContentObject, Decoration, Dimension, DocumentDefinition, DocumentInfo, DynamicContent, Func,
+    ImageCover, ImageSource, InheritKeyword, Inheritable, InlineTableLayout, LayoutColor,
+    LayoutNumber, LineCap, LineJoin, ListSeparator, ListType, PageBreak, PageBreakBefore,
     PageMargins, PageOrientation, PageSize, PdfPermissions, Style, TableDefinition, TableHeights,
     TableLayoutSpec, TableWidths, UnbreakableOverflowPolicy,
 };
@@ -74,14 +77,15 @@ impl PdfMakeError {
 }
 
 /// Options passed to `PdfMake::create_pdf`.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct CreatePdfOptions {
     /// Adds a `/OpenAction` that opens the print dialog (pdfmake `print()`).
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub open_action_as_print: bool,
     /// Per-call named table layouts (JS `tableLayouts`); looked up before registered layouts.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub table_layouts: HashMap<String, InlineTableLayout>,
 }
 
@@ -117,6 +121,38 @@ impl OutputDocument {
     #[cfg(feature = "std")]
     pub fn write_to_file(&self, path: impl AsRef<std::path::Path>) -> std::io::Result<()> {
         std::fs::write(path, &self.bytes)
+    }
+}
+
+/// The font files of one family, for [`PdfMake::add_font_family`]. Styles without a file
+/// fall back like pdfmake's (bold italics to bold, italics or normal; the others to normal).
+#[derive(Debug, Clone, Default)]
+pub struct FontFiles {
+    pub normal: Vec<u8>,
+    pub bold: Option<Vec<u8>>,
+    pub italics: Option<Vec<u8>>,
+    pub bold_italics: Option<Vec<u8>>,
+}
+
+impl FontFiles {
+    /// TrueType/OpenType bytes of the regular style.
+    pub fn new(normal: Vec<u8>) -> Self {
+        Self {
+            normal,
+            ..Default::default()
+        }
+    }
+    pub fn bold(mut self, bytes: Vec<u8>) -> Self {
+        self.bold = Some(bytes);
+        self
+    }
+    pub fn italics(mut self, bytes: Vec<u8>) -> Self {
+        self.italics = Some(bytes);
+        self
+    }
+    pub fn bold_italics(mut self, bytes: Vec<u8>) -> Self {
+        self.bold_italics = Some(bytes);
+        self
     }
 }
 
@@ -163,6 +199,25 @@ impl PdfMake {
         self.fonts.add_fonts(fonts);
     }
 
+    /// Registers a font family from its file bytes (stored in the VFS as `<family>/<style>`).
+    pub fn add_font_family(&mut self, family: impl Into<String>, files: FontFiles) {
+        let family = family.into();
+        let mut store = |style: &str, bytes: Option<Vec<u8>>| {
+            bytes.map(|b| {
+                let name = format!("{family}/{style}");
+                self.vfs.insert(name.clone(), b);
+                name
+            })
+        };
+        let def = FontFamily {
+            normal: store("normal", Some(files.normal)),
+            bold: store("bold", files.bold),
+            italics: store("italics", files.italics),
+            bolditalics: store("bolditalics", files.bold_italics),
+        };
+        self.fonts.add_fonts([(family, def)]);
+    }
+
     /// Replaces all registered font families.
     pub fn set_fonts(&mut self, fonts: impl IntoIterator<Item = (String, FontFamily)>) {
         self.fonts.set_fonts(fonts);
@@ -196,6 +251,13 @@ impl PdfMake {
     /// Returns a registered table layout by name.
     pub fn table_layout(&self, name: &str) -> Option<&Arc<dyn TableLayout>> {
         self.table_layouts.get(name)
+    }
+
+    /// Generates a PDF with default options. Closures in the document are called as needed;
+    /// `{ "__cbId": n }` placeholders (JSON documents) produce nothing; use
+    /// [`Self::create_pdf`] with a [`CallbackResolver`] for those.
+    pub fn render(&self, doc: &DocumentDefinition) -> Result<OutputDocument, PdfMakeError> {
+        self.create_pdf(doc, &CreatePdfOptions::default(), &NoopCallbackResolver)
     }
 
     /// Generates a PDF document synchronously.

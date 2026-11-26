@@ -6,8 +6,8 @@ use std::rc::Rc;
 use super::{LayoutEngine, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
 use crate::callbacks::{CallbackResolver, TableNodeInfo};
 use crate::model::{
-    CallbackId, Color, ContentNode, ContentObject, Dimension, InlineTableLayout, LayoutColor,
-    LayoutNumber, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
+    CallbackId, Color, ColorSpec, ContentNode, ContentObject, Dimension, InlineTableLayout,
+    LayoutColor, LayoutNumber, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
 };
 use crate::table_layouts::{builtin_table_layout, TableLayout, DEFAULT_TABLE_LAYOUT};
 use crate::PdfMakeError;
@@ -44,6 +44,7 @@ impl TableStyler<'_> {
                 .callbacks
                 .resolve_table_number(CallbackId(cb.cb_id), idx, node, col)?
                 .unwrap_or(default)),
+            Some(LayoutNumber::Fn(f)) => Ok(f(idx, node, col)),
         }
     }
 
@@ -57,12 +58,13 @@ impl TableStyler<'_> {
     ) -> Res<Option<Color>> {
         match v {
             None => Ok(default),
-            Some(LayoutColor::Static(s)) => Ok(s.as_deref().and_then(Color::parse)),
+            Some(LayoutColor::Static(s)) => Ok(s.as_ref().and_then(ColorSpec::color)),
             Some(LayoutColor::Callback(cb)) => Ok(self
                 .callbacks
                 .resolve_table_color(CallbackId(cb.cb_id), idx, node, col)?
                 .as_deref()
                 .and_then(Color::parse)),
+            Some(LayoutColor::Fn(f)) => Ok(f(idx, node, col)),
         }
     }
 
@@ -248,16 +250,9 @@ pub(super) enum ColSpec {
 pub(super) fn parse_dimension(d: Option<&Dimension>) -> ColSpec {
     match d {
         Some(Dimension::Fixed(w)) => ColSpec::Fixed(*w),
-        Some(Dimension::Keyword(k)) => {
-            let k = k.trim();
-            if k == "auto" {
-                ColSpec::Auto
-            } else if let Some(p) = k.strip_suffix('%') {
-                ColSpec::Percent(p.trim().parse().unwrap_or(0.0))
-            } else {
-                ColSpec::Star
-            }
-        }
+        Some(Dimension::Auto) => ColSpec::Auto,
+        Some(Dimension::Star) => ColSpec::Star,
+        Some(Dimension::Percent(p)) => ColSpec::Percent(*p),
         None => ColSpec::Auto,
     }
 }
@@ -592,6 +587,7 @@ impl<'a> LayoutEngine<'a> {
                     .resolve_table_number(CallbackId(cb.cb_id), r, &node, None)?
                     .unwrap_or(0.0))
             })?,
+            Some(TableHeights::Fn(f)) => (0..rows).map(|r| f(r, &node, None)).collect(),
         };
 
         let header_rows = table.header_rows.unwrap_or(0).min(rows);
@@ -850,8 +846,8 @@ impl<'a> LayoutEngine<'a> {
         }
 
         // Fill
-        let fill = match a.obj.and_then(|o| o.fill_color.as_deref()) {
-            Some(s) => Color::parse(s),
+        let fill = match a.obj.and_then(|o| o.fill_color.as_ref()) {
+            Some(s) => s.color(),
             None => ctx.styler.fill_color(a.row, &ctx.node, a.col)?,
         };
         if let Some(color) = fill {
@@ -902,8 +898,8 @@ impl<'a> LayoutEngine<'a> {
         }
         let custom = a.obj.and_then(|o| o.border_color.as_ref());
         let pick = |i: usize, default: Option<Color>| -> Option<Color> {
-            match custom.and_then(|b| b[i].as_deref()) {
-                Some(s) => Color::parse(s).or(default),
+            match custom.and_then(|b| b[i].as_ref()) {
+                Some(s) => s.color().or(default),
                 None => default,
             }
         };

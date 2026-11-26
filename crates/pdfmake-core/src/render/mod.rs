@@ -13,7 +13,7 @@ use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{ImageData, ImagePixels};
 use crate::layout::{LaidOutPage, LayoutResult, PageItem, Paint, PathOp, PositionedSpan};
-use crate::model::DocumentDefinition;
+use crate::model::{Decoration, DocumentDefinition};
 use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
 use crate::{Color, CreatePdfOptions, PdfMakeError};
@@ -186,8 +186,22 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
     const EPS: f32 = 0.01;
     let mut out = HashMap::new();
     // (decoration, first span, biggest span, total width, last span end x, last index)
-    let mut group: Option<(&str, &PositionedSpan, &PositionedSpan, f32, f32, usize)> = None;
-    let flush = |g: Option<(&str, &PositionedSpan, &PositionedSpan, f32, f32, usize)>,
+    let mut group: Option<(
+        Decoration,
+        &PositionedSpan,
+        &PositionedSpan,
+        f32,
+        f32,
+        usize,
+    )> = None;
+    let flush = |g: Option<(
+        Decoration,
+        &PositionedSpan,
+        &PositionedSpan,
+        f32,
+        f32,
+        usize,
+    )>,
                  out: &mut HashMap<usize, DecorationRect>| {
         let Some((kind, first, big, width, _, last)) = g else {
             return;
@@ -196,9 +210,9 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
         let descent = big.run_height - ascent;
         let y = first.y_baseline
             + match kind {
-                "underline" => descent * 0.45,
-                "overline" => -ascent * 0.85,
-                "lineThrough" => -ascent * 0.25,
+                Decoration::Underline => descent * 0.45,
+                Decoration::Overline => -ascent * 0.85,
+                Decoration::LineThrough => -ascent * 0.25,
                 _ => return,
             };
         let thickness = 0.5 + ((big.font_size - 8.0).max(0.0) / 2.0).floor() * 0.12;
@@ -223,7 +237,7 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
                 continue;
             }
         };
-        let Some(kind) = span.decoration.as_deref() else {
+        let Some(kind) = span.decoration else {
             flush(group.take(), &mut out);
             continue;
         };

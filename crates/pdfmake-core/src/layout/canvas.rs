@@ -1,7 +1,9 @@
 //! `canvas` nodes: pdfmake's `DocMeasure.measureCanvas` and `ElementWriter.addCanvas`, and the
 //! paths pdfkit draws for each vector type (`rect`, `ellipse`, `line`, `polyline`, `path`).
 
-use crate::model::{CanvasColor, CanvasVector, Color, CornerRadius};
+use crate::model::{
+    CanvasColor, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap, LineJoin,
+};
 
 /// One path segment, top-down page coordinates in PDF points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -52,21 +54,21 @@ pub fn measure(vectors: &[CanvasVector]) -> (f32, f32) {
     let (mut w, mut h) = (0.0f32, 0.0f32);
     for v in vectors {
         let (x, y) = (v.x.unwrap_or(0.0), v.y.unwrap_or(0.0));
-        match v.kind.as_str() {
-            "ellipse" => {
+        match v.kind {
+            CanvasKind::Ellipse => {
                 let r1 = v.r1.unwrap_or(0.0);
                 w = w.max(x + r1);
                 h = h.max(y + v.r2.unwrap_or(r1));
             }
-            "rect" => {
+            CanvasKind::Rect => {
                 w = w.max(x + v.w.unwrap_or(0.0));
                 h = h.max(y + v.h.unwrap_or(0.0));
             }
-            "line" => {
+            CanvasKind::Line => {
                 w = w.max(v.x1.unwrap_or(0.0)).max(v.x2.unwrap_or(0.0));
                 h = h.max(v.y1.unwrap_or(0.0)).max(v.y2.unwrap_or(0.0));
             }
-            "polyline" => {
+            CanvasKind::Polyline => {
                 for p in v.points.iter().flatten() {
                     w = w.max(p.x);
                     h = h.max(p.y);
@@ -83,14 +85,14 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
     let (x, y) = (v.x.unwrap_or(0.0) + dx, v.y.unwrap_or(0.0) + dy);
     let mut path = Vec::new();
     let mut gradient_axis = None;
-    match v.kind.as_str() {
-        "ellipse" => {
+    match v.kind {
+        CanvasKind::Ellipse => {
             let r1 = v.r1.unwrap_or(0.0);
             let r2 = v.r2.unwrap_or(r1);
             ellipse(&mut path, x, y, r1, r2);
             gradient_axis = Some((x - r1, y, x + r1, y));
         }
-        "rect" => {
+        CanvasKind::Rect => {
             let (w, h) = (v.w.unwrap_or(0.0), v.h.unwrap_or(0.0));
             match v.r {
                 Some(CornerRadius::All(r)) if r != 0.0 => {
@@ -104,7 +106,7 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
             }
             gradient_axis = Some((x, y, x + w, y));
         }
-        "line" => {
+        CanvasKind::Line => {
             path.push(PathOp::Move(
                 v.x1.unwrap_or(0.0) + dx,
                 v.y1.unwrap_or(0.0) + dy,
@@ -114,7 +116,7 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
                 v.y2.unwrap_or(0.0) + dy,
             ));
         }
-        "polyline" => {
+        CanvasKind::Polyline => {
             let points = v.points.as_deref().unwrap_or_default();
             if let Some((first, rest)) = points.split_first() {
                 path.push(PathOp::Move(first.x + dx, first.y + dy));
@@ -130,14 +132,14 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
             }
         }
         // pdfmake does not offset paths: `d` is in page coordinates.
-        "path" => svg_path(&mut path, v.d.as_deref().unwrap_or("")),
+        CanvasKind::Path => svg_path(&mut path, v.d.as_deref().unwrap_or("")),
         _ => {}
     }
     if path.is_empty() {
         return None;
     }
 
-    let color = |c: &str| Color::parse(c).unwrap_or(Color::BLACK);
+    let color = |c: &ColorSpec| c.color().unwrap_or(Color::BLACK);
     let gradient = match (&v.linear_gradient, gradient_axis) {
         (Some(colors), Some((x1, y1, x2, y2))) if !colors.is_empty() => {
             Some(if colors.len() == 1 {
@@ -148,22 +150,22 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
                     y1,
                     x2,
                     y2,
-                    stops: colors.iter().map(|c| color(c)).collect(),
+                    stops: colors.iter().map(color).collect(),
                 }
             })
         }
         _ => None,
     };
-    fn set(c: &Option<String>) -> Option<&str> {
-        c.as_deref().filter(|c| !c.is_empty())
+    fn set(c: &Option<ColorSpec>) -> Option<&ColorSpec> {
+        c.as_ref().filter(|c| !c.is_empty())
     }
     // pdfmake: fill and stroke when both colors are set, fill with only `color` (or a
     // gradient), otherwise stroke with `lineColor` (black by default).
     let fill = gradient.or_else(|| {
         v.color
             .as_ref()
-            .and_then(CanvasColor::color)
-            .map(|c| Paint::Solid(color(c)))
+            .and_then(CanvasColor::fill)
+            .map(Paint::Solid)
     });
     let stroke = match (&fill, set(&v.line_color)) {
         (Some(_), Some(c)) => Some(color(c)),
@@ -184,14 +186,14 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
         stroke_opacity: opacity(v.stroke_opacity),
         line_width: v.line_width.filter(|w| *w != 0.0).unwrap_or(1.0),
         dash,
-        line_join: match v.line_join.as_deref() {
-            Some("round") => 1,
-            Some("bevel") => 2,
+        line_join: match v.line_join {
+            Some(LineJoin::Round) => 1,
+            Some(LineJoin::Bevel) => 2,
             _ => 0,
         },
-        line_cap: match v.line_cap.as_deref() {
-            Some("round") => 1,
-            Some("square") => 2,
+        line_cap: match v.line_cap {
+            Some(LineCap::Round) => 1,
+            Some(LineCap::Square) => 2,
             _ => 0,
         },
     })

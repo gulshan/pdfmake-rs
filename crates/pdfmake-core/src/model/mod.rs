@@ -1,8 +1,13 @@
 use std::collections::HashMap;
+use std::sync::Arc;
 
+#[cfg(feature = "serde")]
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
+
 /// Distinguishes an absent property (`None`) from an explicit `null` (`Some(None)`).
+#[cfg(feature = "serde")]
 fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
 where
     D: Deserializer<'de>,
@@ -11,16 +16,243 @@ where
     Option::<T>::deserialize(d).map(Some)
 }
 
+/// A Rust closure in a document: `header`/`footer`/`background` content, `pageBreakBefore`
+/// and table layout functions. Closures are never serialized; JSON documents use
+/// `{ "__cbId": n }` placeholders that a [`crate::CallbackResolver`] answers instead.
+pub struct Func<F: ?Sized>(pub Arc<F>);
+
+impl<F: ?Sized> Clone for Func<F> {
+    fn clone(&self) -> Self {
+        Self(Arc::clone(&self.0))
+    }
+}
+
+impl<F: ?Sized> std::fmt::Debug for Func<F> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Func(..)")
+    }
+}
+
+impl<F: ?Sized> std::ops::Deref for Func<F> {
+    type Target = F;
+    fn deref(&self) -> &F {
+        &self.0
+    }
+}
+
+/// `header` / `footer` / `background` closure: the content for one page (`None` for nothing).
+pub type PageContentFn = dyn Fn(&PageInfo) -> Option<ContentNode> + Send + Sync;
+/// `pageBreakBefore` closure: `true` inserts a page break before the current node.
+pub type PageBreakFn = dyn for<'a> Fn(&PageBreakContext<'a>) -> bool + Send + Sync;
+/// Numeric table layout closure: `(index, table, column)`; `column` is set for cell values
+/// (`fillOpacity`).
+pub type TableNumberFn = dyn Fn(usize, &TableNodeInfo, Option<usize>) -> f32 + Send + Sync;
+/// Color table layout closure: `(index, table, column)`; `None` draws nothing.
+pub type TableColorFn = dyn Fn(usize, &TableNodeInfo, Option<usize>) -> Option<Color> + Send + Sync;
+
+/// Declares a pdfmake keyword enum: (de)serialized as its string, with `Other` standing for
+/// any value pdfmake does not know (pdfmake ignores those, but they still replace an
+/// inherited value).
+macro_rules! keyword_enum {
+    ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $s:literal,)* }) => {
+        $(#[$meta])*
+        #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($(#[$vmeta])* $variant,)*
+            /// A value pdfmake does not know (drawn like the default).
+            Other,
+        }
+
+        impl $name {
+            /// The pdfmake keyword (empty for `Other`).
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $(Self::$variant => $s,)*
+                    Self::Other => "",
+                }
+            }
+
+            pub fn from_keyword(s: &str) -> Self {
+                match s {
+                    $($s => Self::$variant,)*
+                    _ => Self::Other,
+                }
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl Serialize for $name {
+            fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+                s.serialize_str(self.as_str())
+            }
+        }
+
+        #[cfg(feature = "serde")]
+        impl<'de> Deserialize<'de> for $name {
+            fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+                let s = std::borrow::Cow::<str>::deserialize(d)?;
+                Ok(Self::from_keyword(&s))
+            }
+        }
+    };
+}
+
+keyword_enum! {
+    /// Text `decoration`.
+    Decoration {
+        Underline = "underline",
+        LineThrough = "lineThrough",
+        Overline = "overline",
+    }
+}
+
+keyword_enum! {
+    /// List marker `type`: `disc`, `circle`, `square` (`ul`), `decimal`, `lower-alpha`,
+    /// `upper-alpha`, `lower-roman`, `upper-roman` (`ol`), or `none`.
+    ListType {
+        Disc = "disc",
+        Circle = "circle",
+        Square = "square",
+        Decimal = "decimal",
+        LowerAlpha = "lower-alpha",
+        UpperAlpha = "upper-alpha",
+        LowerRoman = "lower-roman",
+        UpperRoman = "upper-roman",
+        None = "none",
+    }
+}
+
+keyword_enum! {
+    /// Canvas vector `type`.
+    CanvasKind {
+        Rect = "rect",
+        Ellipse = "ellipse",
+        Line = "line",
+        Polyline = "polyline",
+        Path = "path",
+    }
+}
+
+impl Default for CanvasKind {
+    fn default() -> Self {
+        Self::Other
+    }
+}
+
+keyword_enum! {
+    /// Canvas `lineJoin` (`Other` draws as `miter`).
+    LineJoin {
+        Miter = "miter",
+        Round = "round",
+        Bevel = "bevel",
+    }
+}
+
+keyword_enum! {
+    /// Canvas `lineCap` (`Other` draws as `butt`).
+    LineCap {
+        Butt = "butt",
+        Round = "round",
+        Square = "square",
+    }
+}
+
+/// A color property: parsed when the document is read or built. A string that is not a
+/// color is kept as written, because pdfmake treats an invalid color differently per
+/// property (ignored, black, or no fill).
+#[derive(Debug, Clone, PartialEq)]
+pub enum ColorSpec {
+    Rgb(Color),
+    Raw(String),
+}
+
+impl ColorSpec {
+    pub fn parse(s: &str) -> Self {
+        Color::parse(s).map_or_else(|| Self::Raw(s.to_owned()), Self::Rgb)
+    }
+
+    /// The color, or `None` when the value is not a color.
+    pub fn color(&self) -> Option<Color> {
+        match self {
+            Self::Rgb(c) => Some(*c),
+            Self::Raw(_) => None,
+        }
+    }
+
+    /// An empty string (pdfmake treats it like an absent color in some places).
+    pub fn is_empty(&self) -> bool {
+        matches!(self, Self::Raw(s) if s.is_empty())
+    }
+
+    /// The value as pdfmake would read it: `#rrggbb` for colors, else the original string.
+    pub fn to_css(&self) -> String {
+        match self {
+            Self::Rgb(c) => c.to_hex(),
+            Self::Raw(s) => s.clone(),
+        }
+    }
+}
+
+impl From<Color> for ColorSpec {
+    fn from(c: Color) -> Self {
+        Self::Rgb(c)
+    }
+}
+
+impl From<&str> for ColorSpec {
+    fn from(s: &str) -> Self {
+        Self::parse(s)
+    }
+}
+
+impl From<String> for ColorSpec {
+    fn from(s: String) -> Self {
+        match Color::parse(&s) {
+            Some(c) => Self::Rgb(c),
+            None => Self::Raw(s),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Serialize for ColorSpec {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(&self.to_css())
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for ColorSpec {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = ColorSpec;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a color string")
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ColorSpec, E> {
+                Ok(ColorSpec::parse(v))
+            }
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<ColorSpec, E> {
+                Ok(ColorSpec::from(v))
+            }
+        }
+        d.deserialize_str(V)
+    }
+}
+
 /// The `"inherit"` keyword used by `section` nodes.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub enum InheritKeyword {
-    #[serde(rename = "inherit")]
+    #[cfg_attr(feature = "serde", serde(rename = "inherit"))]
     Inherit,
 }
 
 /// A section property that is either `"inherit"` or a concrete value.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum Inheritable<T> {
     Inherit(InheritKeyword),
     Value(T),
@@ -36,19 +268,22 @@ impl<T: Copy> Inheritable<T> {
 }
 
 /// Opaque identifier for a registered JS or Rust callback.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CallbackId(pub u32);
 
 /// Callback placeholder object serialized by the TypeScript `callbackMap` bridge.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CallbackRef {
-    #[serde(rename = "__cbId")]
+    #[cfg_attr(feature = "serde", serde(rename = "__cbId"))]
     pub cb_id: u32,
 }
 
 /// Policy when an `unbreakable` block exceeds a single page's available height.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub enum UnbreakableOverflowPolicy {
     #[default]
     AllowBreak,
@@ -59,49 +294,51 @@ pub enum UnbreakableOverflowPolicy {
 ///
 /// Sections use pdfmake 0.3 syntax: root-level `{ section: [...], pageSize, pageOrientation,
 /// pageMargins, header, footer, background }` content nodes.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct DocumentDefinition {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub content: ContentInput,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub styles: Option<HashMap<String, Style>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub default_style: Option<Style>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_size: Option<PageSizeSpec>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_orientation: Option<PageOrientation>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_margins: Option<PageMarginsSpec>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub info: Option<DocumentInfo>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub header: Option<DynamicContent>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub footer: Option<DynamicContent>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub background: Option<DynamicContent>,
-    #[serde(default)]
-    pub page_break_before: Option<CallbackRef>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub page_break_before: Option<PageBreakBefore>,
     /// Named images: `name -> data URL | VFS name | URL | { url, headers }`.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub images: Option<HashMap<String, ImageSource>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub user_password: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub owner_password: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub permissions: Option<PdfPermissions>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub compress: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub unbreakable_overflow: Option<UnbreakableOverflowPolicy>,
 }
 
 /// Allows `content` to be a single node or an array of nodes.
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum ContentInput {
     // An array is a `List` (never `Single(ContentNode::Array)`), so root-level nodes such
     // as `section` stay visible.
@@ -109,6 +346,7 @@ pub enum ContentInput {
     Single(Box<ContentNode>),
 }
 
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for ContentInput {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         Ok(match ContentNode::deserialize(deserializer)? {
@@ -133,17 +371,44 @@ impl ContentInput {
     }
 }
 
-/// Either static content or a dynamic callback reference.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+/// Either static content, a callback reference (JSON) or a Rust closure.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum DynamicContent {
     Callback(CallbackRef),
     Static(ContentInput),
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Fn(Func<PageContentFn>),
+}
+
+impl DynamicContent {
+    /// A closure called for every page.
+    pub fn func(f: impl Fn(&PageInfo) -> Option<ContentNode> + Send + Sync + 'static) -> Self {
+        Self::Fn(Func(Arc::new(f)))
+    }
+}
+
+/// `pageBreakBefore`: a callback reference (JSON) or a Rust closure.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum PageBreakBefore {
+    Callback(CallbackRef),
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Fn(Func<PageBreakFn>),
+}
+
+impl PageBreakBefore {
+    pub fn func(f: impl for<'a> Fn(&PageBreakContext<'a>) -> bool + Send + Sync + 'static) -> Self {
+        Self::Fn(Func(Arc::new(f)))
+    }
 }
 
 /// A node in the `pdfmake` content tree.
-#[derive(Debug, Clone, Serialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum ContentNode {
     Text(String),
     Number(f64),
@@ -151,10 +416,71 @@ pub enum ContentNode {
     Object(Box<ContentObject>),
 }
 
+impl ContentNode {
+    /// A node that renders nothing.
+    pub fn empty() -> Self {
+        Self::Array(Vec::new())
+    }
+}
+
+impl From<&str> for ContentNode {
+    fn from(s: &str) -> Self {
+        Self::Text(s.to_owned())
+    }
+}
+
+impl From<String> for ContentNode {
+    fn from(s: String) -> Self {
+        Self::Text(s)
+    }
+}
+
+impl From<&String> for ContentNode {
+    fn from(s: &String) -> Self {
+        Self::Text(s.clone())
+    }
+}
+
+macro_rules! node_from_number {
+    ($($t:ty),*) => {$(
+        impl From<$t> for ContentNode {
+            fn from(v: $t) -> Self {
+                Self::Number(v as f64)
+            }
+        }
+    )*};
+}
+node_from_number!(f64, f32, i32, u32, i64, u64, usize);
+
+impl From<ContentObject> for ContentNode {
+    fn from(o: ContentObject) -> Self {
+        Self::Object(Box::new(o))
+    }
+}
+
+impl<T: Into<ContentNode>> From<Vec<T>> for ContentNode {
+    fn from(v: Vec<T>) -> Self {
+        Self::Array(v.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<T: Into<ContentNode>, const N: usize> From<[T; N]> for ContentNode {
+    fn from(v: [T; N]) -> Self {
+        Self::Array(v.into_iter().map(Into::into).collect())
+    }
+}
+
+impl<T: Into<ContentNode>> FromIterator<T> for ContentInput {
+    fn from_iter<I: IntoIterator<Item = T>>(iter: I) -> Self {
+        Self::List(iter.into_iter().map(Into::into).collect())
+    }
+}
+
 /// Picks the variant from the input type in one pass. A derived untagged `Deserialize` would
 /// buffer every subtree and try the variants in turn, which is slow (each failed attempt
 /// builds an error; with `serde-wasm-bindgen` that is a JS `Error`) and hides the real error
 /// behind "did not match any variant".
+#[cfg(feature = "serde")]
 impl<'de> Deserialize<'de> for ContentNode {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         use serde::de::{self, MapAccess, SeqAccess, Visitor};
@@ -207,190 +533,202 @@ impl<'de> Deserialize<'de> for ContentNode {
 }
 
 /// Object-form content node supporting text, stacks, columns, lists, tables, media, etc.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct ContentObject {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub text: Option<Box<ContentNode>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub stack: Option<Vec<ContentNode>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub columns: Option<Vec<ContentNode>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub ul: Option<Vec<ContentNode>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub ol: Option<Vec<ContentNode>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub table: Option<TableDefinition>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub layout: Option<TableLayoutSpec>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub image: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub svg: Option<String>,
     /// Vector drawing: rectangles, ellipses, lines, polylines and SVG paths.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub canvas: Option<Vec<CanvasVector>>,
     /// Link annotations: a URL, a page number (1-based) or a named destination. Text inherits
     /// them from enclosing nodes and styles; images and SVGs use their own.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub link: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub link_to_page: Option<f64>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub link_to_destination: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub width: Option<Dimension>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub height: Option<Dimension>,
     /// Image/SVG: scale to fit inside `[width, height]` keeping aspect ratio.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub fit: Option<[f32; 2]>,
     /// Image/SVG: scale to cover the box and clip.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub cover: Option<ImageCover>,
     /// Image/SVG size constraints (aspect ratio is kept).
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub max_width: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub max_height: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub min_width: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub min_height: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub column_gap: Option<f32>,
-    #[serde(default, rename = "type")]
-    pub list_type: Option<String>,
-    #[serde(default)]
-    pub marker_color: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default, rename = "type"))]
+    pub list_type: Option<ListType>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub marker_color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub start: Option<i32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub reversed: Option<bool>,
     /// Ordered list separator: `"."` (default), or `[prefix, suffix]` e.g. `["(", ")"]`.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub separator: Option<ListSeparator>,
     /// List item: overrides the list's marker type (`listType`).
-    #[serde(default, rename = "listType")]
-    pub item_list_type: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default, rename = "listType"))]
+    pub item_list_type: Option<ListType>,
     /// Ordered list item: explicit counter value.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub counter: Option<i32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_break: Option<PageBreak>,
     /// With `pageBreak`: orientation of the following pages. On `section`: page orientation.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_orientation: Option<Inheritable<PageOrientation>>,
 
     // Root-level `section` node (pdfmake 0.3)
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub section: Option<Box<ContentNode>>,
     /// Section page size (`"inherit"` keeps the current page size).
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_size: Option<PageSizeSpec>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub page_margins: Option<Inheritable<PageMarginsSpec>>,
     /// Section header: absent = document header, `null` = none, `"inherit"` = previous section's.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub header: Option<Option<DynamicContent>>,
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub footer: Option<Option<DynamicContent>>,
 
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub style: Option<StyleRef>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin: Option<PageMarginsSpec>,
     /// Single sides; `margin` takes precedence (see [`MarginSides`]).
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_left: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_top: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_right: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_bottom: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub unbreakable: Option<bool>,
     /// Node id (`pageBreakBefore` node info; on text, the first line becomes the named
     /// destination for `linkToDestination`).
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub id: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub headline_level: Option<u32>,
 
     // Inline style overrides
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub font: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub font_size: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub bold: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub italics: Option<bool>,
-    #[serde(default)]
-    pub color: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub color: Option<ColorSpec>,
     /// Text background color, or (on a `section`) the section background content.
-    #[serde(
-        default,
-        deserialize_with = "double_option",
-        skip_serializing_if = "Option::is_none"
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )
     )]
     pub background: Option<Option<DynamicContent>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub alignment: Option<Alignment>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub line_height: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub character_spacing: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub opacity: Option<f32>,
-    #[serde(default)]
-    pub decoration: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration: Option<Decoration>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub leading_indent: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub preserve_leading_spaces: Option<bool>,
 
     // Table cell properties
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub col_span: Option<usize>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub row_span: Option<usize>,
-    #[serde(default)]
-    pub fill_color: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fill_color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub fill_opacity: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub border: Option<[bool; 4]>,
-    #[serde(default)]
-    pub border_color: Option<[Option<String>; 4]>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub border_color: Option<[Option<ColorSpec>; 4]>,
 }
 
 /// Ordered list separator.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum ListSeparator {
     Suffix(String),
     Wrap(Vec<Option<String>>),
 }
 
 /// Entry of the document-level `images` dictionary.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum ImageSource {
     Url(String),
     Object {
         url: String,
-        #[serde(default)]
+        #[cfg_attr(feature = "serde", serde(default))]
         headers: Option<HashMap<String, String>>,
     },
 }
@@ -404,18 +742,19 @@ impl ImageSource {
 }
 
 /// Image `cover` box: the image is scaled to fill it and clipped.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct ImageCover {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub width: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub height: Option<f32>,
     /// `top`, `center` (default) or `bottom`.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub valign: Option<String>,
     /// `left`, `center` (default) or `right`.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub align: Option<String>,
 }
 
@@ -440,149 +779,224 @@ impl ContentObject {
 }
 
 /// Table definition (`table` property on `ContentObject`).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct TableDefinition {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub body: Vec<Vec<ContentNode>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub widths: Option<TableWidths>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub heights: Option<TableHeights>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub header_rows: Option<usize>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub dont_break_rows: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub keep_with_header_rows: Option<usize>,
 }
 
 /// Table column widths: one spec per column, or a single spec applied to every column.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TableWidths {
     PerColumn(Vec<Dimension>),
     All(Dimension),
 }
 
 /// Table row height specification.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TableHeights {
     Uniform(f32),
     PerRow(Vec<f32>),
     Callback(CallbackRef),
+    /// `(row, table, None)`: the row's minimum height.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Fn(Func<TableNumberFn>),
 }
 
 /// Table layout reference: either a named preset/registered layout or an inline custom layout.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TableLayoutSpec {
     Name(String),
     Inline(Box<InlineTableLayout>),
 }
 
 /// Value in an inline table layout: static value or JS callback reference.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum LayoutNumber {
     Static(f32),
     Callback(CallbackRef),
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Fn(Func<TableNumberFn>),
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum LayoutColor {
     Callback(CallbackRef),
-    Static(Option<String>),
+    Static(Option<ColorSpec>),
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Fn(Func<TableColorFn>),
 }
 
 /// Inline/custom table layout definition (can contain static values or `{ __cbId }` callbacks).
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct InlineTableLayout {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub h_line_width: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub v_line_width: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub h_line_color: Option<LayoutColor>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub v_line_color: Option<LayoutColor>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub padding_left: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub padding_right: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub padding_top: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub padding_bottom: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub fill_color: Option<LayoutColor>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub fill_opacity: Option<LayoutNumber>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub default_border: Option<bool>,
 }
 
-/// Dimension value (`number`, `"*"`, `"auto"`, or percentage).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+/// Width or height: a number, `"auto"`, `"*"` or a percentage such as `"35%"`. Like
+/// pdfmake, any other string reads as `"*"`.
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Dimension {
     Fixed(f32),
-    Keyword(String),
+    Auto,
+    Star,
+    Percent(f32),
+}
+
+impl Dimension {
+    pub fn from_keyword(k: &str) -> Self {
+        let k = k.trim();
+        if k == "auto" {
+            Self::Auto
+        } else if let Some(p) = k.strip_suffix('%') {
+            Self::Percent(p.trim().parse().unwrap_or(0.0))
+        } else {
+            Self::Star
+        }
+    }
+}
+
+impl From<f32> for Dimension {
+    fn from(v: f32) -> Self {
+        Self::Fixed(v)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl Serialize for Dimension {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        match self {
+            Self::Fixed(v) => s.serialize_f32(*v),
+            Self::Auto => s.serialize_str("auto"),
+            Self::Star => s.serialize_str("*"),
+            Self::Percent(p) => s.serialize_str(&format!("{p}%")),
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de> Deserialize<'de> for Dimension {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct V;
+        impl serde::de::Visitor<'_> for V {
+            type Value = Dimension;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("a number, \"auto\", \"*\" or a percentage")
+            }
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Dimension, E> {
+                Ok(Dimension::Fixed(v as f32))
+            }
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Dimension, E> {
+                Ok(Dimension::Fixed(v as f32))
+            }
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Dimension, E> {
+                Ok(Dimension::Fixed(v as f32))
+            }
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Dimension, E> {
+                Ok(Dimension::from_keyword(v))
+            }
+        }
+        d.deserialize_any(V)
+    }
 }
 
 /// Reference to one or more named styles.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum StyleRef {
     Single(String),
     Multiple(Vec<String>),
 }
 
 /// Reusable style definition.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Style {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub font: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub font_size: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub bold: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub italics: Option<bool>,
-    #[serde(default)]
-    pub color: Option<String>,
-    #[serde(default)]
-    pub background: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub background: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub alignment: Option<Alignment>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub line_height: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub character_spacing: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin: Option<PageMarginsSpec>,
     /// Single sides; `margin` takes precedence (see [`MarginSides`]).
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_left: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_top: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_right: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub margin_bottom: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub column_gap: Option<f32>,
-    #[serde(default)]
-    pub decoration: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration: Option<Decoration>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub link: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub link_to_page: Option<f64>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub link_to_destination: Option<String>,
 }
 
@@ -675,8 +1089,9 @@ impl ContentObject {
 }
 
 /// Text alignment.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum Alignment {
     #[default]
     Left,
@@ -686,16 +1101,18 @@ pub enum Alignment {
 }
 
 /// Page break directive.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum PageBreak {
     Before,
     After,
 }
 
 /// Page orientation.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "lowercase"))]
 pub enum PageOrientation {
     #[default]
     Portrait,
@@ -703,7 +1120,8 @@ pub enum PageOrientation {
 }
 
 /// Page size in PDF points (1/72 inch).
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct PageSize {
     pub width: f32,
     pub height: f32,
@@ -766,8 +1184,9 @@ impl PageSize {
 }
 
 /// Input specification for `pageSize`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum PageSizeSpec {
     Name(String),
     Custom { width: f32, height: Option<f32> },
@@ -787,7 +1206,8 @@ impl PageSizeSpec {
 }
 
 /// Resolved 4-sided margins in PDF points.
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct PageMargins {
     pub left: f32,
     pub top: f32,
@@ -807,20 +1227,21 @@ impl Default for PageMargins {
 }
 
 /// Input specification for `pageMargins` or `margin`.
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum PageMarginsSpec {
     Uniform(f32),
     Pair([f32; 2]),
     Quad([f32; 4]),
     Object {
-        #[serde(default)]
+        #[cfg_attr(feature = "serde", serde(default))]
         left: f32,
-        #[serde(default)]
+        #[cfg_attr(feature = "serde", serde(default))]
         top: f32,
-        #[serde(default)]
+        #[cfg_attr(feature = "serde", serde(default))]
         right: f32,
-        #[serde(default)]
+        #[cfg_attr(feature = "serde", serde(default))]
         bottom: f32,
     },
 }
@@ -862,147 +1283,173 @@ impl PageMarginsSpec {
 }
 
 /// PDF document metadata.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct DocumentInfo {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub title: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub author: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub subject: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub keywords: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub creator: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub producer: Option<String>,
 }
 
 /// PDF encryption permissions.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct PdfPermissions {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub printing: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub modifying: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub copying: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub annotating: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub filling_forms: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub content_accessibility: Option<bool>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub document_assembly: Option<bool>,
 }
 
 /// One element of a `canvas` node (pdfmake's vector types). Coordinates are relative to the
 /// canvas's top-left corner, except `path`, which pdfmake draws in page coordinates.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct CanvasVector {
     /// `rect`, `ellipse`, `line`, `polyline` or `path`.
-    #[serde(rename = "type")]
-    pub kind: String,
+    #[cfg_attr(feature = "serde", serde(rename = "type"))]
+    pub kind: CanvasKind,
     // rect / ellipse
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub x: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub y: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub w: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub h: Option<f32>,
     /// Corner radius: one value or `[topLeft, topRight, bottomRight, bottomLeft]`.
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub r: Option<CornerRadius>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub r1: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub r2: Option<f32>,
     // line
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub x1: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub y1: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub x2: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub y2: Option<f32>,
     // polyline
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub points: Option<Vec<CanvasPoint>>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub close_path: Option<bool>,
     // path
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub d: Option<String>,
     // painting
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub color: Option<CanvasColor>,
-    #[serde(default)]
-    pub line_color: Option<String>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub line_color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
     pub line_width: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub fill_opacity: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub stroke_opacity: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub dash: Option<CanvasDash>,
-    #[serde(default)]
-    pub line_join: Option<String>,
-    #[serde(default)]
-    pub line_cap: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub line_join: Option<LineJoin>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub line_cap: Option<LineCap>,
     /// Horizontal gradient colors for `rect` and `ellipse` (evenly spaced stops).
-    #[serde(default)]
-    pub linear_gradient: Option<Vec<String>>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub linear_gradient: Option<Vec<ColorSpec>>,
 }
 
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CanvasPoint {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub x: f32,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub y: f32,
 }
 
 /// `dash: { length, space, phase }` (`space` defaults to `length`).
-#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CanvasDash {
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub length: f32,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub space: Option<f32>,
-    #[serde(default)]
+    #[cfg_attr(feature = "serde", serde(default))]
     pub phase: Option<f32>,
 }
 
 /// Canvas fill: a color, or a pattern fill `[patternName, color]` (patterns are not rendered
 /// yet; the fill uses its color).
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum CanvasColor {
-    Color(String),
+    Color(ColorSpec),
     Pattern(Vec<String>),
 }
 
 impl CanvasColor {
-    /// The color to paint with (`None` for an empty value, which pdfmake treats as unset).
-    pub fn color(&self) -> Option<&str> {
-        match self {
-            Self::Color(c) => Some(c.as_str()),
-            Self::Pattern(p) => p.get(1).map(String::as_str),
-        }
-        .filter(|c| !c.is_empty())
+    /// The fill color: `None` for an empty value, which pdfmake treats as unset; black for a
+    /// string that is not a color.
+    pub fn fill(&self) -> Option<Color> {
+        let spec = match self {
+            Self::Color(c) => c.clone(),
+            Self::Pattern(p) => ColorSpec::parse(p.get(1)?),
+        };
+        (!spec.is_empty()).then(|| spec.color().unwrap_or(Color::BLACK))
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
+impl From<ColorSpec> for CanvasColor {
+    fn from(c: ColorSpec) -> Self {
+        Self::Color(c)
+    }
+}
+
+impl From<Color> for CanvasColor {
+    fn from(c: Color) -> Self {
+        Self::Color(c.into())
+    }
+}
+
+impl From<&str> for CanvasColor {
+    fn from(c: &str) -> Self {
+        Self::Color(c.into())
+    }
+}
+
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
 pub enum CornerRadius {
     All(f32),
     Corners(Vec<f32>),
@@ -1180,6 +1627,26 @@ impl Color {
         b: 1.0,
     };
 
+    /// From 8-bit channels.
+    pub const fn rgb(r: u8, g: u8, b: u8) -> Self {
+        Self {
+            r: r as f32 / 255.0,
+            g: g as f32 / 255.0,
+            b: b as f32 / 255.0,
+        }
+    }
+
+    /// From `0xRRGGBB`.
+    pub const fn hex(rgb: u32) -> Self {
+        Self::rgb((rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8)
+    }
+
+    /// `#rrggbb`.
+    pub fn to_hex(&self) -> String {
+        let c = |v: f32| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
+        format!("#{:02x}{:02x}{:02x}", c(self.r), c(self.g), c(self.b))
+    }
+
     /// Parses `#RGB`, `#RRGGBB`, or common CSS color names.
     pub fn parse(s: &str) -> Option<Self> {
         let s = s.trim();
@@ -1222,6 +1689,7 @@ impl Color {
 /// not know (`content[2].qr`, `styles.header.fontSze`), in the order the deserializer visits
 /// them (key order for `serde_json` values). Properties inside
 /// values that can take several shapes (such as `header` objects) are not reported.
+#[cfg(feature = "serde")]
 pub fn unknown_properties<'de, D: serde::Deserializer<'de>>(
     deserializer: D,
 ) -> Result<Vec<String>, D::Error> {
@@ -1233,6 +1701,7 @@ pub fn unknown_properties<'de, D: serde::Deserializer<'de>>(
 }
 
 /// JavaScript-style path: `a.b[2].c`.
+#[cfg(feature = "serde")]
 fn property_path(path: &serde_ignored::Path<'_>) -> String {
     use serde_ignored::Path;
     match path {

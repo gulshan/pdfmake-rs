@@ -1,11 +1,13 @@
+#[cfg(feature = "serde")]
 use serde::Serialize;
 
 use crate::model::{CallbackId, ContentNode, PageBreak, PageOrientation, PageSize, StyleRef};
 use crate::PdfMakeError;
 
 /// Metadata about a table node passed to `TableLayout` methods and JS layout callbacks.
-#[derive(Debug, Clone, Default, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct TableNodeInfo {
     pub row_count: usize,
     pub col_count: usize,
@@ -15,8 +17,9 @@ pub struct TableNodeInfo {
 }
 
 /// Position where a node starts (mirrors pdfmake's `startPosition`).
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct StartPosition {
     /// 1-based page number.
     pub page_number: usize,
@@ -30,20 +33,21 @@ pub struct StartPosition {
 }
 
 /// Linearized information about a laid-out node, passed to `pageBreakBefore`.
-#[derive(Debug, Clone, Serialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct NodeInfo {
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub id: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub headline_level: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub text: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub style: Option<StyleRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub page_break: Option<PageBreak>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "serde", serde(skip_serializing_if = "Option::is_none"))]
     pub page_orientation: Option<PageOrientation>,
     /// `text`, `stack`, `columns`, `ul`, `ol`, `table`, `image`, `svg` or `unknown`.
     pub node_type: &'static str,
@@ -52,6 +56,15 @@ pub struct NodeInfo {
     /// Total page count of the current layout pass.
     pub pages: usize,
     pub start_position: StartPosition,
+}
+
+/// The page a `header`, `footer` or `background` is made for.
+#[derive(Debug, Clone, Copy)]
+pub struct PageInfo {
+    /// 1-based page number.
+    pub current_page: usize,
+    pub page_count: usize,
+    pub page_size: PageSize,
 }
 
 /// Context passed to `CallbackResolver::should_break_before` during pagination.
@@ -99,36 +112,42 @@ impl<'a> PageBreakContext<'a> {
     }
 }
 
-/// Resolves dynamic callbacks during layout and rendering.
-///
-/// Pure-Rust callers can implement this trait directly with closures/structs,
-/// while `pdfmake-wasm` implements it via the JS trampoline.
+/// Answers `{ "__cbId": n }` callback placeholders of JSON documents (`pdfmake-wasm`
+/// implements it with the JS callbacks) and reports progress. Every method has a default
+/// that does nothing; Rust documents usually use closures ([`crate::model::Func`]) instead.
 pub trait CallbackResolver {
     /// `header` / `footer` callbacks: `(currentPage, pageCount, pageSize)`, 1-based page.
     fn resolve_dynamic_content(
         &self,
-        cb_id: CallbackId,
-        current_page: usize,
-        page_count: usize,
-        page_size: PageSize,
-    ) -> Result<Option<ContentNode>, PdfMakeError>;
+        _cb_id: CallbackId,
+        _current_page: usize,
+        _page_count: usize,
+        _page_size: PageSize,
+    ) -> Result<Option<ContentNode>, PdfMakeError> {
+        Ok(None)
+    }
 
     /// `background` callback: `(currentPage, pageSize)`, 1-based page.
     fn resolve_background(
         &self,
-        cb_id: CallbackId,
-        current_page: usize,
-        page_size: PageSize,
-    ) -> Result<Option<ContentNode>, PdfMakeError>;
+        _cb_id: CallbackId,
+        _current_page: usize,
+        _page_size: PageSize,
+    ) -> Result<Option<ContentNode>, PdfMakeError> {
+        Ok(None)
+    }
 
     /// `pageBreakBefore` callback. Returning `true` inserts a page break before the node.
     fn should_break_before(
         &self,
-        cb_id: CallbackId,
-        ctx: &PageBreakContext<'_>,
-    ) -> Result<bool, PdfMakeError>;
+        _cb_id: CallbackId,
+        _ctx: &PageBreakContext<'_>,
+    ) -> Result<bool, PdfMakeError> {
+        Ok(false)
+    }
 
-    fn on_progress(&self, progress: f64);
+    /// Rendering progress in `[0, 1]`.
+    fn on_progress(&self, _progress: f64) {}
 
     /// Evaluates a numeric table layout callback (e.g. `hLineWidth`, `paddingLeft`, `heights`).
     fn resolve_table_number(
@@ -158,33 +177,4 @@ pub trait CallbackResolver {
 #[derive(Debug, Clone, Copy, Default)]
 pub struct NoopCallbackResolver;
 
-impl CallbackResolver for NoopCallbackResolver {
-    fn resolve_dynamic_content(
-        &self,
-        _cb_id: CallbackId,
-        _current_page: usize,
-        _page_count: usize,
-        _page_size: PageSize,
-    ) -> Result<Option<ContentNode>, PdfMakeError> {
-        Ok(None)
-    }
-
-    fn resolve_background(
-        &self,
-        _cb_id: CallbackId,
-        _current_page: usize,
-        _page_size: PageSize,
-    ) -> Result<Option<ContentNode>, PdfMakeError> {
-        Ok(None)
-    }
-
-    fn should_break_before(
-        &self,
-        _cb_id: CallbackId,
-        _ctx: &PageBreakContext<'_>,
-    ) -> Result<bool, PdfMakeError> {
-        Ok(false)
-    }
-
-    fn on_progress(&self, _progress: f64) {}
-}
+impl CallbackResolver for NoopCallbackResolver {}

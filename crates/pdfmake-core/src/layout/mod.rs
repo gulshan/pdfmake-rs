@@ -10,17 +10,17 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use crate::callbacks::{
-    CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
+    CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, PageInfo, StartPosition,
 };
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, ImageStore};
 use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
-    Alignment, CallbackId, Color, ContentNode, ContentObject, Dimension, DocumentDefinition,
-    DynamicContent, ImageSource, Inheritable, InlineTableLayout, LinkTargets, ListSeparator,
-    PageBreak, PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
-    UnbreakableOverflowPolicy,
+    Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration, Dimension,
+    DocumentDefinition, DynamicContent, ImageSource, Inheritable, InlineTableLayout, LinkTargets,
+    ListSeparator, ListType, PageBreak, PageBreakBefore, PageMargins, PageOrientation, PageSize,
+    PageSizeSpec, Style, StyleRef, UnbreakableOverflowPolicy,
 };
 use crate::standard_fonts::StandardFont;
 
@@ -44,7 +44,7 @@ pub struct ResolvedStyle {
     pub alignment: Alignment,
     pub line_height: f32,
     pub character_spacing: f32,
-    pub decoration: Option<String>,
+    pub decoration: Option<Decoration>,
     pub margin: PageMargins,
     /// Inherited link targets (pdfmake resolves `link*` through the whole style stack).
     pub links: Option<Rc<LinkTargets>>,
@@ -75,13 +75,11 @@ impl ResolvedStyle {
         if let Some(italics) = style.italics {
             self.italics = italics;
         }
-        if let Some(ref color_str) = style.color {
-            if let Some(c) = Color::parse(color_str) {
-                self.color = c;
-            }
+        if let Some(c) = style.color.as_ref().and_then(ColorSpec::color) {
+            self.color = c;
         }
-        if let Some(ref bg_str) = style.background {
-            self.background = Color::parse(bg_str);
+        if let Some(ref bg) = style.background {
+            self.background = bg.color();
         }
         if let Some(alignment) = style.alignment {
             self.alignment = alignment;
@@ -92,8 +90,8 @@ impl ResolvedStyle {
         if let Some(cs) = style.character_spacing {
             self.character_spacing = cs;
         }
-        if let Some(ref dec) = style.decoration {
-            self.decoration = Some(dec.clone());
+        if let Some(dec) = style.decoration {
+            self.decoration = Some(dec);
         }
         // pdfmake's getNodeMargin: `margin` replaces, otherwise single sides override.
         match style.margin {
@@ -139,10 +137,8 @@ impl ResolvedStyle {
         if let Some(italics) = obj.italics {
             self.italics = italics;
         }
-        if let Some(ref color_str) = obj.color {
-            if let Some(c) = Color::parse(color_str) {
-                self.color = c;
-            }
+        if let Some(c) = obj.color.as_ref().and_then(ColorSpec::color) {
+            self.color = c;
         }
         if let Some(bg_str) = obj.background_color() {
             self.background = Color::parse(bg_str);
@@ -156,8 +152,8 @@ impl ResolvedStyle {
         if let Some(cs) = obj.character_spacing {
             self.character_spacing = cs;
         }
-        if let Some(ref dec) = obj.decoration {
-            self.decoration = Some(dec.clone());
+        if let Some(dec) = obj.decoration {
+            self.decoration = Some(dec);
         }
         match obj.margin {
             Some(ref m) => self.margin = m.resolve(),
@@ -193,7 +189,7 @@ pub struct PositionedSpan {
     pub font_size: f32,
     pub color: Color,
     pub background: Option<Color>,
-    pub decoration: Option<String>,
+    pub decoration: Option<Decoration>,
 }
 
 /// A stroked line segment (top-down coordinates in PDF points).
@@ -426,7 +422,7 @@ pub fn layout_document_with<'a>(
             layout_body(doc, fonts, vfs, *opts, &forced, &base, &images)?;
         let nodes = build_node_infos(&pages, &records);
 
-        if let (Some(cb), true) = (doc.page_break_before, pass < MAX_PAGE_BREAK_PASSES) {
+        if let (Some(pbb), true) = (&doc.page_break_before, pass < MAX_PAGE_BREAK_PASSES) {
             let mut trigger = None;
             for (index, rec) in records.iter().enumerate() {
                 if rec.has_explicit_break || forced.contains(&rec.key) {
@@ -437,10 +433,13 @@ pub fn layout_document_with<'a>(
                     nodes: &nodes,
                     pass,
                 };
-                if opts
-                    .callbacks
-                    .should_break_before(CallbackId(cb.cb_id), &ctx)?
-                {
+                let brk = match pbb {
+                    PageBreakBefore::Callback(cb) => opts
+                        .callbacks
+                        .should_break_before(CallbackId(cb.cb_id), &ctx)?,
+                    PageBreakBefore::Fn(f) => f(&ctx),
+                };
+                if brk {
                     trigger = Some(rec.key);
                     break;
                 }
@@ -757,6 +756,17 @@ impl<'a> DynamicCtx<'a, '_> {
                     )?
                 };
                 match node {
+                    Some(n) => self.layout_fixed(&[&n], y),
+                    None => Ok(Vec::new()),
+                }
+            }
+            DynamicContent::Fn(f) => {
+                let page = PageInfo {
+                    current_page: self.page_index + 1,
+                    page_count: self.page_count,
+                    page_size: self.size,
+                };
+                match f(&page) {
                     Some(n) => self.layout_fixed(&[&n], y),
                     None => Ok(Vec::new()),
                 }
@@ -1635,10 +1645,10 @@ impl<'a> LayoutEngine<'a> {
         let mut gap = self.measure_run("9. ", style)?.0;
         let is_list = |n: &ContentNode| matches!(n, ContentNode::Object(o) if o.ul.is_some() || o.ol.is_some());
         let item_type = |n: &'a ContentNode| match n {
-            ContentNode::Object(o) => o.item_list_type.as_deref(),
+            ContentNode::Object(o) => o.item_list_type,
             _ => None,
         };
-        let list_type = obj.list_type.as_deref();
+        let list_type = obj.list_type;
         let mut markers = Vec::with_capacity(items.len());
 
         if ordered {
@@ -1659,7 +1669,7 @@ impl<'a> LayoutEngine<'a> {
                     ContentNode::Object(o) => o.counter.unwrap_or(counter),
                     _ => counter,
                 };
-                let kind = item_type(item).or(list_type).unwrap_or("decimal");
+                let kind = item_type(item).or(list_type).unwrap_or(ListType::Decimal);
                 let text = ordered_marker_text(value, kind, obj.separator.as_ref());
                 if let Some(ref t) = text {
                     gap = gap.max(self.measure_run(t, style)?.0);
@@ -1672,10 +1682,10 @@ impl<'a> LayoutEngine<'a> {
                 markers.push(if is_list(item) {
                     None
                 } else {
-                    match item_type(item).or(list_type).unwrap_or("disc") {
-                        "none" => None,
-                        "circle" => Some(MarkerKind::Circle),
-                        "square" => Some(MarkerKind::Square),
+                    match item_type(item).or(list_type).unwrap_or(ListType::Disc) {
+                        ListType::None => None,
+                        ListType::Circle => Some(MarkerKind::Circle),
+                        ListType::Square => Some(MarkerKind::Square),
                         _ => Some(MarkerKind::Disc),
                     }
                 });
@@ -1693,7 +1703,7 @@ impl<'a> LayoutEngine<'a> {
     ) -> Result<(), PdfMakeError> {
         let (gap, markers) = self.list_markers(obj, items, ordered, style)?;
         let mut marker_style = style.clone();
-        if let Some(c) = obj.marker_color.as_deref().and_then(Color::parse) {
+        if let Some(c) = obj.marker_color.as_ref().and_then(ColorSpec::color) {
             marker_style.color = c;
         }
 
@@ -1707,7 +1717,7 @@ impl<'a> LayoutEngine<'a> {
             if let Some(kind) = marker {
                 let mut ms = marker_style.clone();
                 if let ContentNode::Object(o) = item {
-                    if let Some(c) = o.marker_color.as_deref().and_then(Color::parse) {
+                    if let Some(c) = o.marker_color.as_ref().and_then(ColorSpec::color) {
                         ms.color = c;
                     }
                 }
@@ -2097,7 +2107,7 @@ impl<'a> LayoutEngine<'a> {
                     font_size: style.font_size,
                     color: style.color,
                     background: style.background,
-                    decoration: style.decoration.clone(),
+                    decoration: style.decoration,
                 }));
                 let advance = (k..end).map(|i| words[i].width + shift(i)).sum::<f32>();
                 if let Some(ref targets) = style.links {
@@ -2380,15 +2390,15 @@ fn node_type(node: &ContentNode) -> &'static str {
 /// pdfmake `buildOrderedMarker` text (including the trailing space), or `None` for `none`.
 fn ordered_marker_text(
     counter: i32,
-    kind: &str,
+    kind: ListType,
     separator: Option<&ListSeparator>,
 ) -> Option<String> {
     let value = match kind {
-        "none" => return None,
-        "upper-alpha" => alpha_label(counter, true),
-        "lower-alpha" => alpha_label(counter, false),
-        "upper-roman" if (1..=4999).contains(&counter) => roman_label(counter, true),
-        "lower-roman" if (1..=4999).contains(&counter) => roman_label(counter, false),
+        ListType::None => return None,
+        ListType::UpperAlpha => alpha_label(counter, true),
+        ListType::LowerAlpha => alpha_label(counter, false),
+        ListType::UpperRoman if (1..=4999).contains(&counter) => roman_label(counter, true),
+        ListType::LowerRoman if (1..=4999).contains(&counter) => roman_label(counter, false),
         _ => counter.to_string(),
     };
     Some(match separator {

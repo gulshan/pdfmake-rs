@@ -139,13 +139,13 @@ impl PdfMake {
         self.vfs.insert(name, bytes);
     }
 
-    /// Adds or merges font families into the font registry.
-    pub fn add_fonts(&mut self, fonts: HashMap<String, FontFamily>) {
+    /// Adds or merges font families into the font registry (see [`FontRegistry::add_fonts`]).
+    pub fn add_fonts(&mut self, fonts: impl IntoIterator<Item = (String, FontFamily)>) {
         self.fonts.add_fonts(fonts);
     }
 
     /// Replaces all registered font families.
-    pub fn set_fonts(&mut self, fonts: HashMap<String, FontFamily>) {
+    pub fn set_fonts(&mut self, fonts: impl IntoIterator<Item = (String, FontFamily)>) {
         self.fonts.set_fonts(fonts);
     }
 

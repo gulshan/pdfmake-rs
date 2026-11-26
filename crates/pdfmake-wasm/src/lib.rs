@@ -1,7 +1,5 @@
 mod bridge;
 
-use std::collections::HashMap;
-
 use js_sys::{Function, Uint8Array};
 use pdfmake_core::{CreatePdfOptions, DocumentDefinition, FontFamily, OutputDocument, PdfMake};
 use wasm_bindgen::prelude::*;
@@ -84,18 +82,18 @@ impl WasmPdfMake {
     /// Adds or merges font family definitions.
     #[wasm_bindgen(js_name = addFonts)]
     pub fn add_fonts(&mut self, fonts_js: JsValue) -> Result<(), JsValue> {
-        let fonts: HashMap<String, FontFamily> = serde_wasm_bindgen::from_value(fonts_js)
+        let fonts: bridge::OrderedMap<FontFamily> = serde_wasm_bindgen::from_value(fonts_js)
             .map_err(|e| JsValue::from_str(&format!("invalid fonts map: {e}")))?;
-        self.core.add_fonts(fonts);
+        self.core.add_fonts(fonts.0);
         Ok(())
     }
 
     /// Replaces all font family definitions.
     #[wasm_bindgen(js_name = setFonts)]
     pub fn set_fonts(&mut self, fonts_js: JsValue) -> Result<(), JsValue> {
-        let fonts: HashMap<String, FontFamily> = serde_wasm_bindgen::from_value(fonts_js)
+        let fonts: bridge::OrderedMap<FontFamily> = serde_wasm_bindgen::from_value(fonts_js)
             .map_err(|e| JsValue::from_str(&format!("invalid fonts map: {e}")))?;
-        self.core.set_fonts(fonts);
+        self.core.set_fonts(fonts.0);
         Ok(())
     }
 

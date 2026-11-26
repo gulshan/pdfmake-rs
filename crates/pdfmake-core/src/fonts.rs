@@ -164,6 +164,8 @@ pub enum FontSource<'r, 'v> {
 #[derive(Debug, Clone, Default)]
 pub struct FontRegistry {
     families: HashMap<String, FontFamily>,
+    /// Family names in registration order (for [`Self::default_family_name`]).
+    order: Vec<String>,
 }
 
 impl FontRegistry {
@@ -172,19 +174,26 @@ impl FontRegistry {
         Self::default()
     }
 
-    /// Adds or replaces font families in the registry.
-    pub fn add_fonts(&mut self, fonts: HashMap<String, FontFamily>) {
-        self.families.extend(fonts);
+    /// Adds or replaces font families in the registry. New families are appended to the
+    /// registration order (pass an ordered collection to control it).
+    pub fn add_fonts(&mut self, fonts: impl IntoIterator<Item = (String, FontFamily)>) {
+        for (name, family) in fonts {
+            if self.families.insert(name.clone(), family).is_none() {
+                self.order.push(name);
+            }
+        }
     }
 
     /// Replaces all registered font families.
-    pub fn set_fonts(&mut self, fonts: HashMap<String, FontFamily>) {
-        self.families = fonts;
+    pub fn set_fonts(&mut self, fonts: impl IntoIterator<Item = (String, FontFamily)>) {
+        self.clear();
+        self.add_fonts(fonts);
     }
 
     /// Removes all registered font families.
     pub fn clear(&mut self) {
         self.families.clear();
+        self.order.clear();
     }
 
     /// Returns a font family by name.
@@ -192,12 +201,13 @@ impl FontRegistry {
         self.families.get(name)
     }
 
-    /// Returns the first registered font family name if any.
+    /// The font for text without a `font` style: `Roboto` (pdfmake's default) when registered,
+    /// else the first registered family.
     pub fn default_family_name(&self) -> Option<&str> {
         if self.families.contains_key("Roboto") {
             Some("Roboto")
         } else {
-            self.families.keys().next().map(|s| s.as_str())
+            self.order.first().map(String::as_str)
         }
     }
 
@@ -246,5 +256,28 @@ impl FontRegistry {
         StandardFont::by_name(name)
             .map(FontSource::Standard)
             .ok_or_else(|| PdfMakeError::VfsFileNotFound(name.to_string()))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_family_is_roboto_or_the_first_registered() {
+        let mut registry = FontRegistry::new();
+        assert_eq!(registry.default_family_name(), None);
+        registry.add_fonts([
+            ("Zeta".to_string(), FontFamily::from_normal("z.ttf")),
+            ("Alpha".to_string(), FontFamily::from_normal("a.ttf")),
+        ]);
+        registry.add_fonts([("Zeta".to_string(), FontFamily::from_normal("z2.ttf"))]);
+        assert_eq!(registry.default_family_name(), Some("Zeta"));
+        registry.add_fonts([("Roboto".to_string(), FontFamily::from_normal("r.ttf"))]);
+        assert_eq!(registry.default_family_name(), Some("Roboto"));
+        registry.set_fonts([("Alpha".to_string(), FontFamily::from_normal("a.ttf"))]);
+        assert_eq!(registry.default_family_name(), Some("Alpha"));
+        registry.clear();
+        assert_eq!(registry.default_family_name(), None);
     }
 }

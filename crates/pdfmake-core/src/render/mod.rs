@@ -40,14 +40,36 @@ struct EmbeddedFont {
     used_gids: BTreeMap<u16, String>,
     /// Old -> new glyph ids when the font was subset.
     remap: Option<GlyphRemapper>,
-    /// Default horizontal advance (font units) of each used glyph, for `TJ` adjustments.
-    advances: HashMap<u16, u16>,
+    /// Per original glyph id: CID in the embedded font and default horizontal advance (font
+    /// units), filled for the used glyphs when the font is written (hot `TJ` lookups).
+    cids: Vec<u16>,
+    advances: Vec<u16>,
 }
 
 impl EmbeddedFont {
     fn cid(&self, gid: u16) -> u16 {
         self.remap.as_ref().and_then(|r| r.get(gid)).unwrap_or(gid)
     }
+}
+
+/// An operand written verbatim (a prebuilt `TJ` array).
+struct RawOperand<'a>(&'a [u8]);
+
+impl pdf_writer::Primitive for RawOperand<'_> {
+    fn write(self, buf: &mut Vec<u8>) {
+        buf.extend_from_slice(self.0);
+    }
+}
+
+/// Appends `v` as four uppercase hex digits.
+fn push_hex_u16(buf: &mut Vec<u8>, v: u16) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    buf.extend_from_slice(&[
+        HEX[(v >> 12) as usize],
+        HEX[(v >> 8 & 0xF) as usize],
+        HEX[(v >> 4 & 0xF) as usize],
+        HEX[(v & 0xF) as usize],
+    ]);
 }
 
 enum FontKind {
@@ -116,46 +138,69 @@ pub fn render_pdf(
         used_images.extend(page.images().map(|i| i.image));
     }
 
-    // Collect distinct fonts and used glyphs across all pages
-    let mut font_map: HashMap<FontKey, FontResource> = HashMap::new();
+    // Collect distinct fonts (in order of first use) and used glyphs across all pages
+    let mut font_list: Vec<(FontKey, FontResource)> = Vec::new();
+    let mut font_index: HashMap<FontKey, usize> = HashMap::new();
+    let mut last_font: Option<usize> = None;
     for page in &layout.pages {
         for span in page.spans() {
-            let key = FontKey {
-                family: span.font_name.clone(),
-                style: span.font_style,
+            let idx = match last_font {
+                Some(i)
+                    if font_list[i].0.style == span.font_style
+                        && font_list[i].0.family == span.font_name =>
+                {
+                    i
+                }
+                _ => {
+                    let key = FontKey {
+                        family: span.font_name.clone(),
+                        style: span.font_style,
+                    };
+                    match font_index.get(&key) {
+                        Some(&i) => i,
+                        None => {
+                            let pdf_name = format!("F{}", font_list.len() + 1);
+                            let font_ref = alloc();
+                            let kind = match fonts.resolve_font(&key.family, key.style, vfs) {
+                                Ok((_, bytes)) => FontKind::Embedded(Box::new(EmbeddedFont {
+                                    bytes: bytes.to_vec(),
+                                    metrics: FontMetrics::parse(bytes)?,
+                                    used_gids: BTreeMap::new(),
+                                    remap: None,
+                                    cids: Vec::new(),
+                                    advances: Vec::new(),
+                                })),
+                                Err(_) => FontKind::Standard14,
+                            };
+                            font_index.insert(key.clone(), font_list.len());
+                            font_list.push((
+                                key,
+                                FontResource {
+                                    pdf_name,
+                                    font_ref,
+                                    kind,
+                                },
+                            ));
+                            font_list.len() - 1
+                        }
+                    }
+                }
             };
-            if !font_map.contains_key(&key) {
-                let pdf_name = format!("F{}", font_map.len() + 1);
-                let font_ref = alloc();
-                let kind = match fonts.resolve_font(&key.family, key.style, vfs) {
-                    Ok((_, bytes)) => FontKind::Embedded(Box::new(EmbeddedFont {
-                        bytes: bytes.to_vec(),
-                        metrics: FontMetrics::parse(bytes)?,
-                        used_gids: BTreeMap::new(),
-                        remap: None,
-                        advances: HashMap::new(),
-                    })),
-                    Err(_) => FontKind::Standard14,
-                };
-                font_map.insert(
-                    key.clone(),
-                    FontResource {
-                        pdf_name,
-                        font_ref,
-                        kind,
-                    },
-                );
-            }
-            if let Some(FontResource {
-                kind: FontKind::Embedded(f),
-                ..
-            }) = font_map.get_mut(&key)
-            {
+            last_font = Some(idx);
+            if let FontKind::Embedded(f) = &mut font_list[idx].1.kind {
                 for g in &span.shaped {
-                    let text = g.unicode().map(|u| u.into_owned()).unwrap_or_default();
-                    let entry = f.used_gids.entry(g.gid).or_default();
-                    if entry.is_empty() {
-                        *entry = text;
+                    // The first glyph with text for a gid wins; build the text only then.
+                    match f.used_gids.entry(g.gid) {
+                        std::collections::btree_map::Entry::Vacant(e) => {
+                            e.insert(g.unicode().map(|u| u.into_owned()).unwrap_or_default());
+                        }
+                        std::collections::btree_map::Entry::Occupied(mut e) => {
+                            if e.get().is_empty() {
+                                if let Some(u) = g.unicode() {
+                                    *e.get_mut() = u.into_owned();
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -215,7 +260,7 @@ pub fn render_pdf(
     }
 
     // Write Font objects (subset to the used glyphs)
-    for (key, res) in font_map.iter_mut() {
+    for (key, res) in font_list.iter_mut() {
         match &mut res.kind {
             FontKind::Standard14 => {
                 let base_font = match key.style {
@@ -245,6 +290,7 @@ pub fn render_pdf(
     }
 
     // Write Pages
+    let mut tj: Vec<u8> = Vec::new();
     let mut page_refs = Vec::with_capacity(layout.pages.len());
     let total_pages = layout.pages.len().max(1);
     for (page_idx, page) in layout.pages.iter().enumerate() {
@@ -254,17 +300,29 @@ pub fn render_pdf(
         let page_h = page.size.height;
 
         let mut content = Content::new();
+        // Graphics state set outside `q`/`Q` in this content stream.
+        let mut cur_fill: Option<(f32, f32, f32)> = None;
+        let mut cur_stroke: Option<(f32, f32, f32)> = None;
+        let mut cur_line_width: Option<f32> = None;
+        let mut cur_font: Option<(usize, f32)> = None;
         for item in &page.items {
             let span = match item {
                 PageItem::Text(span) => span,
                 PageItem::Line(l) => {
-                    content.save_state();
-                    content.set_stroke_rgb(l.color.r, l.color.g, l.color.b);
-                    content.set_line_width(l.width);
+                    // Stroke color and width are only set by lines outside `q`/`Q`, so they
+                    // are emitted when they change.
+                    let stroke = (l.color.r, l.color.g, l.color.b);
+                    if cur_stroke != Some(stroke) {
+                        content.set_stroke_rgb(stroke.0, stroke.1, stroke.2);
+                        cur_stroke = Some(stroke);
+                    }
+                    if cur_line_width != Some(l.width) {
+                        content.set_line_width(l.width);
+                        cur_line_width = Some(l.width);
+                    }
                     content.move_to(l.x1, page_h - l.y1);
                     content.line_to(l.x2, page_h - l.y2);
                     content.stroke();
-                    content.restore_state();
                     continue;
                 }
                 PageItem::Rect(r) => {
@@ -342,15 +400,35 @@ pub fn render_pdf(
                 content.restore_state();
             }
 
-            let key = FontKey {
-                family: span.font_name.clone(),
-                style: span.font_style,
+            let idx = match last_font {
+                Some(i)
+                    if font_list[i].0.style == span.font_style
+                        && font_list[i].0.family == span.font_name =>
+                {
+                    i
+                }
+                _ => {
+                    font_index[&FontKey {
+                        family: span.font_name.clone(),
+                        style: span.font_style,
+                    }]
+                }
             };
-            let res = &font_map[&key];
+            last_font = Some(idx);
+            let res = &font_list[idx].1;
 
             content.begin_text();
-            content.set_fill_rgb(span.color.r, span.color.g, span.color.b);
-            content.set_font(Name(res.pdf_name.as_bytes()), span.font_size);
+            // Fill color and font persist across `BT`/`ET` (everything else that changes
+            // them is wrapped in `q`/`Q`), so they are emitted when they change.
+            let fill = (span.color.r, span.color.g, span.color.b);
+            if cur_fill != Some(fill) {
+                content.set_fill_rgb(fill.0, fill.1, fill.2);
+                cur_fill = Some(fill);
+            }
+            if cur_font != Some((idx, span.font_size)) {
+                content.set_font(Name(res.pdf_name.as_bytes()), span.font_size);
+                cur_font = Some((idx, span.font_size));
+            }
             content.next_line(span.x, pdf_y);
             match &res.kind {
                 FontKind::Standard14 => {
@@ -358,28 +436,36 @@ pub fn render_pdf(
                 }
                 FontKind::Embedded(font) => {
                     // TJ with adjustments wherever the shaped advance (kerning, character
-                    // spacing) differs from the glyph's default width.
+                    // spacing, justification) differs from the glyph's default width. Glyph
+                    // runs are hex strings: 4 bytes per CID (pdf-writer's literal strings
+                    // escape the 0x00 high bytes of small CIDs as `\000`).
                     let upem = font.metrics.units_per_em.max(1) as f32;
-                    let mut positioned = content.show_positioned();
-                    let mut items = positioned.items();
-                    let mut run: Vec<u8> = Vec::with_capacity(span.shaped.len() * 2);
+                    tj.clear();
+                    tj.push(b'[');
+                    let mut open = false;
                     for g in &span.shaped {
-                        run.extend_from_slice(&font.cid(g.gid).to_be_bytes());
-                        let default = font.advances.get(&g.gid).copied().unwrap_or(0) as f32
+                        let gid = g.gid as usize;
+                        if !open {
+                            tj.push(b'<');
+                            open = true;
+                        }
+                        push_hex_u16(&mut tj, font.cids.get(gid).copied().unwrap_or(g.gid));
+                        let default = font.advances.get(gid).copied().unwrap_or(0) as f32
                             * span.font_size
                             / upem;
                         let adjust = (default - g.x_advance) / span.font_size * 1000.0;
                         if adjust.abs() > 0.01 {
-                            items.show(Str(&run));
-                            items.adjust(adjust);
-                            run.clear();
+                            tj.extend_from_slice(b"> ");
+                            pdf_writer::Primitive::write(adjust, &mut tj);
+                            tj.push(b' ');
+                            open = false;
                         }
                     }
-                    if !run.is_empty() {
-                        items.show(Str(&run));
+                    if open {
+                        tj.push(b'>');
                     }
-                    items.finish();
-                    positioned.finish();
+                    tj.push(b']');
+                    content.op("TJ").operand(RawOperand(&tj));
                 }
             }
             content.end_text();
@@ -416,7 +502,7 @@ pub fn render_pdf(
         page_writer.contents(content_id);
         let mut resources = page_writer.resources();
         let mut font_dict = resources.fonts();
-        for res in font_map.values() {
+        for (_, res) in &font_list {
             font_dict.pair(Name(res.pdf_name.as_bytes()), res.font_ref);
         }
         font_dict.finish();
@@ -504,13 +590,21 @@ fn write_embedded_font(
     cid.font_descriptor(descriptor_ref);
     cid.default_width(500.0);
     let mut widths = cid.widths();
+    let table_len = font
+        .used_gids
+        .keys()
+        .next_back()
+        .map_or(0, |&g| g as usize + 1);
+    font.cids = (0..table_len as u32).map(|g| g as u16).collect();
+    font.advances = vec![0; table_len];
     for &gid in font.used_gids.keys() {
         let units = face
             .glyph_hor_advance(ttf_parser::GlyphId(gid))
             .unwrap_or(0);
-        font.advances.insert(gid, units);
-        let adv = units as f32 * scale;
         let c = font.cid(gid);
+        font.advances[gid as usize] = units;
+        font.cids[gid as usize] = c;
+        let adv = units as f32 * scale;
         widths.same(c, c, adv);
     }
     widths.finish();

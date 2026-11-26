@@ -5,11 +5,17 @@ use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 use ttf_parser::Face;
 
+use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
-use crate::layout::LayoutResult;
+use crate::layout::{LayoutResult, PageItem};
 use crate::model::DocumentDefinition;
 use crate::vfs::VirtualFileSystem;
-use crate::PdfMakeError;
+use crate::{CreatePdfOptions, PdfMakeError};
+
+/// Quantizes an opacity to an ExtGState key (per-mille).
+fn opacity_key(opacity: f32) -> u16 {
+    (opacity.clamp(0.0, 1.0) * 1000.0).round() as u16
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FontKey {
@@ -37,6 +43,8 @@ pub fn render_pdf(
     layout: &LayoutResult,
     fonts: &FontRegistry,
     vfs: &VirtualFileSystem,
+    options: &CreatePdfOptions,
+    callbacks: &dyn CallbackResolver,
 ) -> Result<Vec<u8>, PdfMakeError> {
     let compress = doc.compress.unwrap_or(true);
     let mut pdf = Pdf::new();
@@ -55,8 +63,20 @@ pub fn render_pdf(
     let mut font_map: HashMap<FontKey, FontResource> = HashMap::new();
     let mut font_counter = 1usize;
 
+    // Distinct fill opacities -> ExtGState resources
+    let mut gs_map: BTreeMap<u16, (String, Ref)> = BTreeMap::new();
     for page in &layout.pages {
-        for span in &page.spans {
+        for r in page.rects() {
+            let k = opacity_key(r.opacity);
+            if k < 1000 && !gs_map.contains_key(&k) {
+                let name = format!("GS{}", gs_map.len() + 1);
+                gs_map.insert(k, (name, alloc()));
+            }
+        }
+    }
+
+    for page in &layout.pages {
+        for span in page.spans() {
             let key = FontKey {
                 family: span.font_name.clone(),
                 style: span.font_style,
@@ -79,13 +99,7 @@ pub fn render_pdf(
                         },
                     );
                 } else {
-                    font_map.insert(
-                        key.clone(),
-                        FontResource::Standard14 {
-                            pdf_name,
-                            font_ref,
-                        },
-                    );
+                    font_map.insert(key.clone(), FontResource::Standard14 { pdf_name, font_ref });
                 }
             }
 
@@ -98,7 +112,24 @@ pub fn render_pdf(
     }
 
     // Write Catalog & Document Info
-    pdf.catalog(catalog_id).pages(pages_id);
+    {
+        let print_action = options.open_action_as_print.then(&mut alloc);
+        let mut catalog = pdf.catalog(catalog_id);
+        catalog.pages(pages_id);
+        if let Some(action_ref) = print_action {
+            catalog.pair(Name(b"OpenAction"), action_ref);
+            catalog.finish();
+            pdf.indirect(action_ref)
+                .dict()
+                .pair(Name(b"Type"), Name(b"Action"))
+                .pair(Name(b"S"), Name(b"Named"))
+                .pair(Name(b"N"), Name(b"Print"));
+        }
+    }
+    for (&k, (_, gs_ref)) in &gs_map {
+        pdf.ext_graphics(*gs_ref)
+            .non_stroking_alpha(k as f32 / 1000.0);
+    }
     if let Some(ref info) = doc.info {
         let info_id = alloc();
         let mut info_writer = pdf.document_info(info_id);
@@ -132,7 +163,8 @@ pub fn render_pdf(
                     FontStyle::Italics => "Helvetica-Oblique",
                     FontStyle::BoldItalics => "Helvetica-BoldOblique",
                 };
-                pdf.type1_font(*font_ref).base_font(Name(base_font.as_bytes()));
+                pdf.type1_font(*font_ref)
+                    .base_font(Name(base_font.as_bytes()));
             }
             FontResource::EmbeddedTtf {
                 font_ref,
@@ -146,8 +178,8 @@ pub fn render_pdf(
                 let stream_ref = alloc();
                 let cmap_ref = alloc();
 
-                let face = Face::parse(bytes, 0)
-                    .map_err(|e| PdfMakeError::InvalidFont(format!("{e}")))?;
+                let face =
+                    Face::parse(bytes, 0).map_err(|e| PdfMakeError::InvalidFont(format!("{e}")))?;
                 let scale = 1000.0 / metrics.units_per_em.max(1) as f32;
                 let ps_name = metrics.postscript_name.as_bytes();
 
@@ -231,14 +263,40 @@ pub fn render_pdf(
 
     // Write Pages
     let mut page_refs = Vec::with_capacity(layout.pages.len());
-    for page in &layout.pages {
+    let total_pages = layout.pages.len().max(1);
+    for (page_idx, page) in layout.pages.iter().enumerate() {
         let page_id = alloc();
         let content_id = alloc();
         page_refs.push(page_id);
+        let page_h = page.size.height;
 
         let mut content = Content::new();
-        for span in &page.spans {
-            let pdf_y = page.size.height - span.y_baseline;
+        for item in &page.items {
+            let span = match item {
+                PageItem::Text(span) => span,
+                PageItem::Line(l) => {
+                    content.save_state();
+                    content.set_stroke_rgb(l.color.r, l.color.g, l.color.b);
+                    content.set_line_width(l.width);
+                    content.move_to(l.x1, page_h - l.y1);
+                    content.line_to(l.x2, page_h - l.y2);
+                    content.stroke();
+                    content.restore_state();
+                    continue;
+                }
+                PageItem::Rect(r) => {
+                    content.save_state();
+                    if let Some((name, _)) = gs_map.get(&opacity_key(r.opacity)) {
+                        content.set_parameters(Name(name.as_bytes()));
+                    }
+                    content.set_fill_rgb(r.color.r, r.color.g, r.color.b);
+                    content.rect(r.x, page_h - r.y - r.height, r.width, r.height);
+                    content.fill_nonzero();
+                    content.restore_state();
+                    continue;
+                }
+            };
+            let pdf_y = page_h - span.y_baseline;
 
             if let Some(bg) = span.background {
                 let rect_y = pdf_y - (span.height - span.ascender);
@@ -325,8 +383,16 @@ pub fn render_pdf(
             }
         }
         font_dict.finish();
+        if !gs_map.is_empty() {
+            let mut gs_dict = resources.ext_g_states();
+            for (name, gs_ref) in gs_map.values() {
+                gs_dict.pair(Name(name.as_bytes()), *gs_ref);
+            }
+            gs_dict.finish();
+        }
         resources.finish();
         page_writer.finish();
+        callbacks.on_progress((page_idx + 1) as f64 / total_pages as f64);
     }
 
     let mut pages_writer = pdf.pages(pages_id);

@@ -84,7 +84,8 @@ class PdfMakeFacade implements PdfMakeBrowser {
       () => this.getWasm(),
       docDefinition,
       options,
-      this.progressCallback
+      this.progressCallback,
+      { ...this.tableLayouts }
     );
   }
 

@@ -5,27 +5,10 @@ use crate::callbacks::TableNodeInfo;
 use crate::model::Color;
 
 /// Custom or built-in table border, padding, and fill styling.
+///
+/// Line indices run `0..=row_count` (horizontal) and `0..=col_count` (vertical),
+/// matching pdfmake's `hLineWidth(i, node)` / `vLineWidth(i, node)`.
 pub trait TableLayout: Send + Sync {
-    fn h_line_width(&self, row_idx: usize, node: &TableNodeInfo) -> f32;
-    fn v_line_width(&self, col_idx: usize, node: &TableNodeInfo) -> f32;
-    fn h_line_color(&self, row_idx: usize, node: &TableNodeInfo) -> Option<Color>;
-    fn v_line_color(&self, col_idx: usize, node: &TableNodeInfo) -> Option<Color>;
-    fn padding_left(&self, col_idx: usize, node: &TableNodeInfo) -> f32;
-    fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32;
-    fn padding_top(&self, row_idx: usize, node: &TableNodeInfo) -> f32;
-    fn padding_bottom(&self, row_idx: usize, node: &TableNodeInfo) -> f32;
-    fn fill_color(&self, row_idx: usize, node: &TableNodeInfo, col_idx: usize) -> Option<Color>;
-    fn fill_opacity(&self, row_idx: usize, node: &TableNodeInfo, col_idx: usize) -> f32;
-    fn default_border(&self) -> bool {
-        true
-    }
-}
-
-/// Default `pdfmake` table layout (1pt black borders, 4pt horizontal / 2pt vertical padding).
-#[derive(Debug, Default)]
-pub struct DefaultTableLayout;
-
-impl TableLayout for DefaultTableLayout {
     fn h_line_width(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
         1.0
     }
@@ -56,7 +39,33 @@ impl TableLayout for DefaultTableLayout {
     fn fill_opacity(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> f32 {
         1.0
     }
+    fn default_border(&self) -> bool {
+        true
+    }
 }
+
+/// pdfmake preset padding: no outer left/right padding.
+fn preset_padding_left(col_idx: usize) -> f32 {
+    if col_idx == 0 {
+        0.0
+    } else {
+        4.0
+    }
+}
+
+fn preset_padding_right(col_idx: usize, node: &TableNodeInfo) -> f32 {
+    if col_idx + 1 < node.col_count {
+        4.0
+    } else {
+        0.0
+    }
+}
+
+/// Default `pdfmake` table layout (1pt black borders, 4pt horizontal / 2pt vertical padding).
+#[derive(Debug, Default)]
+pub struct DefaultTableLayout;
+
+impl TableLayout for DefaultTableLayout {}
 
 /// Built-in `noBorders` table layout.
 #[derive(Debug, Default)]
@@ -69,32 +78,11 @@ impl TableLayout for NoBordersLayout {
     fn v_line_width(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
         0.0
     }
-    fn h_line_color(&self, _row_idx: usize, _node: &TableNodeInfo) -> Option<Color> {
-        None
+    fn padding_left(&self, col_idx: usize, _node: &TableNodeInfo) -> f32 {
+        preset_padding_left(col_idx)
     }
-    fn v_line_color(&self, _col_idx: usize, _node: &TableNodeInfo) -> Option<Color> {
-        None
-    }
-    fn padding_left(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        4.0
-    }
-    fn padding_right(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        4.0
-    }
-    fn padding_top(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
-        2.0
-    }
-    fn padding_bottom(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
-        2.0
-    }
-    fn fill_color(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> Option<Color> {
-        None
-    }
-    fn fill_opacity(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> f32 {
-        1.0
-    }
-    fn default_border(&self) -> bool {
-        false
+    fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32 {
+        preset_padding_right(col_idx, node)
     }
 }
 
@@ -106,7 +94,7 @@ impl TableLayout for HeaderLineOnlyLayout {
     fn h_line_width(&self, row_idx: usize, node: &TableNodeInfo) -> f32 {
         if row_idx == 0 || row_idx == node.row_count {
             0.0
-        } else if row_idx == 1 {
+        } else if row_idx == node.header_rows {
             2.0
         } else {
             0.0
@@ -115,32 +103,11 @@ impl TableLayout for HeaderLineOnlyLayout {
     fn v_line_width(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
         0.0
     }
-    fn h_line_color(&self, _row_idx: usize, _node: &TableNodeInfo) -> Option<Color> {
-        Some(Color::BLACK)
+    fn padding_left(&self, col_idx: usize, _node: &TableNodeInfo) -> f32 {
+        preset_padding_left(col_idx)
     }
-    fn v_line_color(&self, _col_idx: usize, _node: &TableNodeInfo) -> Option<Color> {
-        None
-    }
-    fn padding_left(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        4.0
-    }
-    fn padding_right(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        4.0
-    }
-    fn padding_top(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
-        2.0
-    }
-    fn padding_bottom(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
-        2.0
-    }
-    fn fill_color(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> Option<Color> {
-        None
-    }
-    fn fill_opacity(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> f32 {
-        1.0
-    }
-    fn default_border(&self) -> bool {
-        false
+    fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32 {
+        preset_padding_right(col_idx, node)
     }
 }
 
@@ -152,7 +119,7 @@ impl TableLayout for LightHorizontalLinesLayout {
     fn h_line_width(&self, row_idx: usize, node: &TableNodeInfo) -> f32 {
         if row_idx == 0 || row_idx == node.row_count {
             0.0
-        } else if row_idx == 1 {
+        } else if row_idx == node.header_rows {
             2.0
         } else {
             1.0
@@ -165,32 +132,29 @@ impl TableLayout for LightHorizontalLinesLayout {
         if row_idx == 1 {
             Some(Color::BLACK)
         } else {
-            Color::parse("#aaaaaa")
+            Color::parse("#aaa")
         }
     }
-    fn v_line_color(&self, _col_idx: usize, _node: &TableNodeInfo) -> Option<Color> {
-        None
+    fn padding_left(&self, col_idx: usize, _node: &TableNodeInfo) -> f32 {
+        preset_padding_left(col_idx)
     }
-    fn padding_left(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        4.0
+    fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32 {
+        preset_padding_right(col_idx, node)
     }
-    fn padding_right(&self, _col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        4.0
-    }
-    fn padding_top(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
-        2.0
-    }
-    fn padding_bottom(&self, _row_idx: usize, _node: &TableNodeInfo) -> f32 {
-        2.0
-    }
-    fn fill_color(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> Option<Color> {
-        None
-    }
-    fn fill_opacity(&self, _row_idx: usize, _node: &TableNodeInfo, _col_idx: usize) -> f32 {
-        1.0
-    }
-    fn default_border(&self) -> bool {
-        false
+}
+
+pub(crate) static DEFAULT_TABLE_LAYOUT: DefaultTableLayout = DefaultTableLayout;
+static NO_BORDERS: NoBordersLayout = NoBordersLayout;
+static HEADER_LINE_ONLY: HeaderLineOnlyLayout = HeaderLineOnlyLayout;
+static LIGHT_HORIZONTAL_LINES: LightHorizontalLinesLayout = LightHorizontalLinesLayout;
+
+/// Looks up a built-in preset by its pdfmake name.
+pub fn builtin_table_layout(name: &str) -> Option<&'static dyn TableLayout> {
+    match name {
+        "noBorders" => Some(&NO_BORDERS),
+        "headerLineOnly" => Some(&HEADER_LINE_ONLY),
+        "lightHorizontalLines" => Some(&LIGHT_HORIZONTAL_LINES),
+        _ => None,
     }
 }
 

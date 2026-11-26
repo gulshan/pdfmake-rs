@@ -1,14 +1,19 @@
-use js_sys::Function;
-use pdfmake_core::callbacks::{CallbackResolver, PageBreakContext};
+use std::cell::RefCell;
+
+use js_sys::{Function, Object, Reflect};
+use pdfmake_core::callbacks::{CallbackResolver, PageBreakContext, TableNodeInfo};
 use pdfmake_core::model::{CallbackId, ContentNode, PageSize};
 use pdfmake_core::PdfMakeError;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
 
-/// Implements `CallbackResolver` by delegating to a JS trampoline function.
+/// Implements `CallbackResolver` by delegating to a JS trampoline function
+/// `(cbId: number, payload: { kind, ... }) => unknown`.
 pub struct JsCallbackResolver {
     trampoline: Option<Function>,
     progress_cb: Option<Function>,
+    /// Serialized node list for the current `pageBreakBefore` pass: `(pass, nodes)`.
+    page_break_nodes: RefCell<Option<(usize, JsValue)>>,
 }
 
 impl JsCallbackResolver {
@@ -16,7 +21,16 @@ impl JsCallbackResolver {
         Self {
             trampoline,
             progress_cb,
+            page_break_nodes: RefCell::new(None),
         }
+    }
+
+    fn call_raw(&self, cb_id: CallbackId, payload: &JsValue) -> Result<JsValue, PdfMakeError> {
+        let Some(ref func) = self.trampoline else {
+            return Ok(JsValue::UNDEFINED);
+        };
+        func.call2(&JsValue::NULL, &JsValue::from(cb_id.0), payload)
+            .map_err(|e| PdfMakeError::Callback(format!("JS callback threw: {e:?}")))
     }
 
     fn call_trampoline<P: Serialize>(
@@ -24,19 +38,39 @@ impl JsCallbackResolver {
         cb_id: CallbackId,
         payload: &P,
     ) -> Result<JsValue, PdfMakeError> {
-        let Some(ref func) = self.trampoline else {
-            return Ok(JsValue::NULL);
-        };
-        let js_payload = serde_wasm_bindgen::to_value(payload)
-            .map_err(|e| PdfMakeError::Callback(format!("failed to serialize payload: {e}")))?;
-        func.call2(&JsValue::NULL, &JsValue::from(cb_id.0), &js_payload)
-            .map_err(|e| PdfMakeError::Callback(format!("JS callback threw: {e:?}")))
+        if self.trampoline.is_none() {
+            return Ok(JsValue::UNDEFINED);
+        }
+        let js_payload = to_js(payload)?;
+        self.call_raw(cb_id, &js_payload)
     }
+
+    fn content_result(res: JsValue, what: &str) -> Result<Option<ContentNode>, PdfMakeError> {
+        if res.is_null() || res.is_undefined() {
+            return Ok(None);
+        }
+        serde_wasm_bindgen::from_value(res)
+            .map(Some)
+            .map_err(|e| PdfMakeError::Callback(format!("invalid {what} return: {e}")))
+    }
+}
+
+fn to_js<P: Serialize + ?Sized>(payload: &P) -> Result<JsValue, PdfMakeError> {
+    payload
+        .serialize(&serde_wasm_bindgen::Serializer::json_compatible())
+        .map_err(|e| PdfMakeError::Callback(format!("failed to serialize payload: {e}")))
+}
+
+fn set(obj: &Object, key: &str, value: &JsValue) -> Result<(), PdfMakeError> {
+    Reflect::set(obj, &JsValue::from_str(key), value)
+        .map(|_| ())
+        .map_err(|e| PdfMakeError::Callback(format!("failed to build payload: {e:?}")))
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct DynamicContentPayload {
+    kind: &'static str,
     current_page: usize,
     page_count: usize,
     page_size: PageSize,
@@ -45,16 +79,19 @@ struct DynamicContentPayload {
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct BackgroundPayload {
+    kind: &'static str,
     current_page: usize,
     page_size: PageSize,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PageBreakPayload<'a> {
-    current_node: &'a ContentNode,
-    page_number: usize,
-    page_size: PageSize,
+struct TablePayload<'a> {
+    kind: &'static str,
+    index: usize,
+    node: &'a TableNodeInfo,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    col_index: Option<usize>,
 }
 
 impl CallbackResolver for JsCallbackResolver {
@@ -68,17 +105,13 @@ impl CallbackResolver for JsCallbackResolver {
         let res = self.call_trampoline(
             cb_id,
             &DynamicContentPayload {
+                kind: "dynamic",
                 current_page,
                 page_count,
                 page_size,
             },
         )?;
-        if res.is_null() || res.is_undefined() {
-            return Ok(None);
-        }
-        serde_wasm_bindgen::from_value(res)
-            .map(Some)
-            .map_err(|e| PdfMakeError::Callback(format!("invalid dynamic content return: {e}")))
+        Self::content_result(res, "header/footer")
     }
 
     fn resolve_background(
@@ -90,16 +123,12 @@ impl CallbackResolver for JsCallbackResolver {
         let res = self.call_trampoline(
             cb_id,
             &BackgroundPayload {
+                kind: "background",
                 current_page,
                 page_size,
             },
         )?;
-        if res.is_null() || res.is_undefined() {
-            return Ok(None);
-        }
-        serde_wasm_bindgen::from_value(res)
-            .map(Some)
-            .map_err(|e| PdfMakeError::Callback(format!("invalid background return: {e}")))
+        Self::content_result(res, "background")
     }
 
     fn should_break_before(
@@ -107,20 +136,70 @@ impl CallbackResolver for JsCallbackResolver {
         cb_id: CallbackId,
         ctx: &PageBreakContext<'_>,
     ) -> Result<bool, PdfMakeError> {
-        let res = self.call_trampoline(
-            cb_id,
-            &PageBreakPayload {
-                current_node: ctx.current_node,
-                page_number: ctx.page_number,
-                page_size: ctx.page_size,
-            },
-        )?;
-        Ok(res.as_bool().unwrap_or(false))
+        if self.trampoline.is_none() {
+            return Ok(false);
+        }
+        // Serialize the node list once per layout pass; per-node calls only send the index.
+        let nodes = {
+            let mut cache = self.page_break_nodes.borrow_mut();
+            match cache.as_ref() {
+                Some((pass, nodes)) if *pass == ctx.pass => nodes.clone(),
+                _ => {
+                    let nodes = to_js(ctx.nodes)?;
+                    *cache = Some((ctx.pass, nodes.clone()));
+                    nodes
+                }
+            }
+        };
+        let payload = Object::new();
+        set(&payload, "kind", &JsValue::from_str("pageBreak"))?;
+        set(&payload, "index", &JsValue::from(ctx.index as u32))?;
+        set(&payload, "nodes", &nodes)?;
+        let res = self.call_raw(cb_id, &payload)?;
+        Ok(res.is_truthy())
     }
 
     fn on_progress(&self, progress: f64) {
         if let Some(ref cb) = self.progress_cb {
             let _ = cb.call1(&JsValue::NULL, &JsValue::from(progress));
         }
+    }
+
+    fn resolve_table_number(
+        &self,
+        cb_id: CallbackId,
+        index: usize,
+        node: &TableNodeInfo,
+        col_index: Option<usize>,
+    ) -> Result<Option<f32>, PdfMakeError> {
+        let res = self.call_trampoline(
+            cb_id,
+            &TablePayload {
+                kind: "tableNumber",
+                index,
+                node,
+                col_index,
+            },
+        )?;
+        Ok(res.as_f64().map(|v| v as f32))
+    }
+
+    fn resolve_table_color(
+        &self,
+        cb_id: CallbackId,
+        index: usize,
+        node: &TableNodeInfo,
+        col_index: Option<usize>,
+    ) -> Result<Option<String>, PdfMakeError> {
+        let res = self.call_trampoline(
+            cb_id,
+            &TablePayload {
+                kind: "tableColor",
+                index,
+                node,
+                col_index,
+            },
+        )?;
+        Ok(res.as_string())
     }
 }

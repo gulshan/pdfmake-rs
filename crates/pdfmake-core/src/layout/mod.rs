@@ -1,15 +1,29 @@
 pub mod shaping;
+mod table;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
+use crate::callbacks::{
+    CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
+};
 use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
 use crate::layout::shaping::{shape_text, wrap_text_uax14, ShapedGlyph};
+use crate::layout::table::TableCtx;
 use crate::model::{
-    Alignment, Color, ContentInput, ContentNode, ContentObject, Dimension, DocumentDefinition,
-    PageBreak, PageMargins, PageOrientation, PageSize, Style, StyleRef, UnbreakableOverflowPolicy,
+    Alignment, CallbackId, Color, ContentInput, ContentNode, ContentObject, Dimension,
+    DocumentDefinition, DynamicContent, InlineTableLayout, PageBreak, PageMargins, PageOrientation,
+    PageSize, Style, StyleRef, UnbreakableOverflowPolicy,
 };
+use crate::table_layouts::TableLayout;
 use crate::vfs::VirtualFileSystem;
 use crate::PdfMakeError;
+
+/// Upper bound on `pageBreakBefore` re-layout passes (each `true` answer triggers one).
+const MAX_PAGE_BREAK_PASSES: usize = 256;
+/// Horizontal indent used for list items.
+const LIST_INDENT: f32 = 18.0;
 
 /// Resolved style properties for a text run or block.
 #[derive(Debug, Clone)]
@@ -26,6 +40,13 @@ pub struct ResolvedStyle {
     pub decoration: Option<String>,
     pub margin: PageMargins,
 }
+
+const ZERO_MARGINS: PageMargins = PageMargins {
+    left: 0.0,
+    top: 0.0,
+    right: 0.0,
+    bottom: 0.0,
+};
 
 impl ResolvedStyle {
     pub fn font_style(&self) -> FontStyle {
@@ -143,26 +164,195 @@ pub struct PositionedSpan {
     pub decoration: Option<String>,
 }
 
+/// A stroked line segment (top-down coordinates in PDF points).
+#[derive(Debug, Clone)]
+pub struct PositionedLine {
+    pub x1: f32,
+    pub y1: f32,
+    pub x2: f32,
+    pub y2: f32,
+    pub width: f32,
+    pub color: Color,
+}
+
+/// A filled rectangle; `y` is the top edge (top-down coordinates in PDF points).
+#[derive(Debug, Clone)]
+pub struct PositionedRect {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    pub color: Color,
+    pub opacity: f32,
+}
+
+/// A drawable item on a page; items are painted in order.
+#[derive(Debug, Clone)]
+pub enum PageItem {
+    Text(PositionedSpan),
+    Line(PositionedLine),
+    Rect(PositionedRect),
+}
+
 /// A laid-out page ready for PDF rendering.
 #[derive(Debug, Clone)]
 pub struct LaidOutPage {
     pub size: PageSize,
-    pub spans: Vec<PositionedSpan>,
+    pub margins: PageMargins,
+    /// Index of the section this page belongs to (0 when `sections` is unused).
+    pub section: usize,
+    pub items: Vec<PageItem>,
+    /// Y where body flow starts on this page (below repeated table headers).
+    pub(crate) flow_top: f32,
+}
+
+impl LaidOutPage {
+    fn new(size: PageSize, margins: PageMargins, section: usize) -> Self {
+        Self {
+            size,
+            margins,
+            section,
+            items: Vec::new(),
+            flow_top: margins.top,
+        }
+    }
+
+    pub fn spans(&self) -> impl Iterator<Item = &PositionedSpan> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Text(s) => Some(s),
+            _ => None,
+        })
+    }
+
+    pub fn lines(&self) -> impl Iterator<Item = &PositionedLine> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Line(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    pub fn rects(&self) -> impl Iterator<Item = &PositionedRect> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Rect(r) => Some(r),
+            _ => None,
+        })
+    }
 }
 
 /// Complete laid-out document.
 #[derive(Debug, Clone)]
 pub struct LayoutResult {
     pub pages: Vec<LaidOutPage>,
+    /// Linear node list of the final layout pass (as seen by `pageBreakBefore`).
+    pub nodes: Vec<NodeInfo>,
 }
 
-/// Performs layout of a `DocumentDefinition` (including `sections`, `columns`, `ul`/`ol`,
-/// `unbreakable`, and `rustybuzz`/`unicode-linebreak`/`unicode-bidi` text shaping).
+/// Inputs to layout beyond the document itself.
+#[derive(Clone, Copy)]
+pub struct LayoutOptions<'a> {
+    /// Registered native table layouts (looked up by name after `custom_table_layouts`).
+    pub table_layouts: Option<&'a HashMap<String, Arc<dyn TableLayout>>>,
+    /// Per-call named layouts (e.g. JS `tableLayouts`), possibly containing callbacks.
+    pub custom_table_layouts: Option<&'a HashMap<String, InlineTableLayout>>,
+    pub callbacks: &'a dyn CallbackResolver,
+}
+
+impl Default for LayoutOptions<'_> {
+    fn default() -> Self {
+        Self {
+            table_layouts: None,
+            custom_table_layouts: None,
+            callbacks: &NoopCallbackResolver,
+        }
+    }
+}
+
+/// Performs layout with default options (built-in table layouts, no callbacks).
 pub fn layout_document(
     doc: &DocumentDefinition,
     fonts: &FontRegistry,
     vfs: &VirtualFileSystem,
 ) -> Result<LayoutResult, PdfMakeError> {
+    layout_document_with(doc, fonts, vfs, &LayoutOptions::default())
+}
+
+/// Performs layout of a `DocumentDefinition` (sections, text, columns, lists, tables,
+/// `unbreakable`, `pageBreakBefore`, headers/footers/backgrounds).
+pub fn layout_document_with<'a>(
+    doc: &'a DocumentDefinition,
+    fonts: &'a FontRegistry,
+    vfs: &'a VirtualFileSystem,
+    opts: &LayoutOptions<'a>,
+) -> Result<LayoutResult, PdfMakeError> {
+    let base = base_style(doc, fonts);
+    let mut forced: HashSet<usize> = HashSet::new();
+    let mut pass = 0usize;
+
+    loop {
+        let (pages, records) = layout_body(doc, fonts, vfs, *opts, &forced, &base)?;
+        let nodes = build_node_infos(&pages, &records);
+
+        if let (Some(cb), true) = (doc.page_break_before, pass < MAX_PAGE_BREAK_PASSES) {
+            let mut trigger = None;
+            for (index, rec) in records.iter().enumerate() {
+                if rec.has_explicit_break || forced.contains(&rec.key) {
+                    continue;
+                }
+                let ctx = PageBreakContext {
+                    index,
+                    nodes: &nodes,
+                    pass,
+                };
+                if opts
+                    .callbacks
+                    .should_break_before(CallbackId(cb.cb_id), &ctx)?
+                {
+                    trigger = Some(rec.key);
+                    break;
+                }
+            }
+            if let Some(key) = trigger {
+                forced.insert(key);
+                pass += 1;
+                continue;
+            }
+        }
+
+        let mut pages = pages;
+        add_dynamic_content(doc, fonts, vfs, *opts, &base, &mut pages)?;
+        return Ok(LayoutResult { pages, nodes });
+    }
+}
+
+fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
+    let default_font = fonts.default_family_name().unwrap_or("Roboto").to_string();
+    let mut base = ResolvedStyle {
+        font: default_font,
+        font_size: 12.0,
+        bold: false,
+        italics: false,
+        color: Color::BLACK,
+        background: None,
+        alignment: Alignment::Left,
+        line_height: 1.0,
+        character_spacing: 0.0,
+        decoration: None,
+        margin: ZERO_MARGINS,
+    };
+    if let Some(ref ds) = doc.default_style {
+        base.apply_style(ds);
+    }
+    base
+}
+
+fn layout_body<'a>(
+    doc: &'a DocumentDefinition,
+    fonts: &'a FontRegistry,
+    vfs: &'a VirtualFileSystem,
+    opts: LayoutOptions<'a>,
+    forced: &HashSet<usize>,
+    base: &ResolvedStyle,
+) -> Result<(Vec<LaidOutPage>, Vec<NodeRecord>), PdfMakeError> {
     let default_orientation = doc.page_orientation.unwrap_or(PageOrientation::Portrait);
     let default_page_size = doc
         .page_size
@@ -175,105 +365,222 @@ pub fn layout_document(
         .map(|m| m.resolve())
         .unwrap_or_default();
 
-    let default_font = fonts.default_family_name().unwrap_or("Roboto").to_string();
-    let mut base_style = ResolvedStyle {
-        font: default_font,
-        font_size: 12.0,
-        bold: false,
-        italics: false,
-        color: Color::BLACK,
-        background: None,
-        alignment: Alignment::Left,
-        line_height: 1.0,
-        character_spacing: 0.0,
-        decoration: None,
-        margin: PageMargins {
-            left: 0.0,
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-        },
-    };
-    if let Some(ref ds) = doc.default_style {
-        base_style.apply_style(ds);
-    }
-
-    let overflow_policy = doc.unbreakable_overflow.unwrap_or_default();
-
-    let mut engine = LayoutEngine {
-        page_size: default_page_size,
-        margins: default_margins,
-        area_left: default_margins.left,
-        area_width: (default_page_size.width - default_margins.left - default_margins.right)
-            .max(1.0),
-        pages: Vec::new(),
-        current_page: 0,
-        cursor_y: default_margins.top,
+    let mut engine = LayoutEngine::new(
         fonts,
         vfs,
-        named_styles: doc.styles.as_ref(),
-        overflow_policy,
-    };
+        doc.styles.as_ref(),
+        doc.unbreakable_overflow.unwrap_or_default(),
+        opts,
+        default_page_size,
+        default_margins,
+    );
+    engine.track = true;
+    engine.forced = forced.clone();
 
-    if let Some(ref sections) = doc.sections {
-        if !sections.is_empty() {
-            for (idx, section) in sections.iter().enumerate() {
-                let sec_orient = section
-                    .page_orientation
-                    .or(doc.page_orientation)
-                    .unwrap_or(PageOrientation::Portrait);
-                let sec_size = section
-                    .page_size
-                    .as_ref()
-                    .or(doc.page_size.as_ref())
-                    .map(|s| s.resolve(sec_orient))
-                    .unwrap_or_else(|| PageSize::a4().oriented(sec_orient));
-                let sec_margins = section
-                    .page_margins
-                    .as_ref()
-                    .or(doc.page_margins.as_ref())
-                    .map(|m| m.resolve())
-                    .unwrap_or_default();
+    if let Some(sections) = doc.sections.as_ref().filter(|s| !s.is_empty()) {
+        for (idx, section) in sections.iter().enumerate() {
+            let orient = section
+                .page_orientation
+                .or(doc.page_orientation)
+                .unwrap_or(PageOrientation::Portrait);
+            let size = section
+                .page_size
+                .as_ref()
+                .or(doc.page_size.as_ref())
+                .map(|s| s.resolve(orient))
+                .unwrap_or_else(|| PageSize::a4().oriented(orient));
+            let margins = section
+                .page_margins
+                .as_ref()
+                .or(doc.page_margins.as_ref())
+                .map(|m| m.resolve())
+                .unwrap_or_default();
 
-                engine.page_size = sec_size;
-                engine.margins = sec_margins;
-                engine.area_left = sec_margins.left;
-                engine.area_width =
-                    (sec_size.width - sec_margins.left - sec_margins.right).max(1.0);
-
-                if idx == 0 {
-                    engine.pages.push(LaidOutPage {
-                        size: sec_size,
-                        spans: Vec::new(),
-                    });
-                    engine.current_page = 0;
-                    engine.cursor_y = sec_margins.top;
-                } else {
-                    engine.new_page();
-                }
-
-                engine.layout_content_input(&section.content, &base_style)?;
+            engine.set_geometry(size, margins);
+            engine.section = idx;
+            if idx == 0 {
+                engine.pages.push(LaidOutPage::new(size, margins, idx));
+                engine.current_page = 0;
+                engine.cursor_y = margins.top;
+            } else {
+                // Always start a fresh page for a new section.
+                engine.current_page = engine.pages.len() - 1;
+                engine.new_page()?;
             }
-            return Ok(LayoutResult {
-                pages: engine.pages,
-            });
+            engine.layout_content_input(&section.content, base)?;
+        }
+    } else {
+        engine
+            .pages
+            .push(LaidOutPage::new(default_page_size, default_margins, 0));
+        engine.layout_content_input(&doc.content, base)?;
+    }
+
+    Ok((engine.pages, engine.records))
+}
+
+fn build_node_infos(pages: &[LaidOutPage], records: &[NodeRecord]) -> Vec<NodeInfo> {
+    records
+        .iter()
+        .map(|rec| {
+            let mut info = rec.info.clone();
+            info.page_numbers = (rec.start_page..=rec.end_page).map(|p| p + 1).collect();
+            info.pages = pages.len();
+            info
+        })
+        .collect()
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DynamicKind {
+    Header,
+    Footer,
+    Background,
+}
+
+fn add_dynamic_content<'a>(
+    doc: &'a DocumentDefinition,
+    fonts: &'a FontRegistry,
+    vfs: &'a VirtualFileSystem,
+    opts: LayoutOptions<'a>,
+    base: &ResolvedStyle,
+    pages: &mut [LaidOutPage],
+) -> Result<(), PdfMakeError> {
+    let count = pages.len();
+    for (i, page) in pages.iter_mut().enumerate() {
+        let (size, margins, section) = (page.size, page.margins, page.section);
+        let sec = doc.sections.as_ref().and_then(|s| s.get(section));
+        let header = sec.and_then(|s| s.header.as_ref()).or(doc.header.as_ref());
+        let footer = sec.and_then(|s| s.footer.as_ref()).or(doc.footer.as_ref());
+        let background = sec
+            .and_then(|s| s.background.as_ref())
+            .or(doc.background.as_ref());
+
+        let ctx = DynamicCtx {
+            doc,
+            fonts,
+            vfs,
+            opts,
+            base,
+            page_index: i,
+            page_count: count,
+            size,
+            margins,
+        };
+        if let Some(bg) = background {
+            let items = ctx.layout(bg, DynamicKind::Background, 0.0)?;
+            page.items.splice(0..0, items);
+        }
+        if let Some(h) = header {
+            let items = ctx.layout(h, DynamicKind::Header, 0.0)?;
+            page.items.extend(items);
+        }
+        if let Some(f) = footer {
+            let items = ctx.layout(f, DynamicKind::Footer, size.height - margins.bottom)?;
+            page.items.extend(items);
+        }
+    }
+    Ok(())
+}
+
+struct DynamicCtx<'a, 'b> {
+    doc: &'a DocumentDefinition,
+    fonts: &'a FontRegistry,
+    vfs: &'a VirtualFileSystem,
+    opts: LayoutOptions<'a>,
+    base: &'b ResolvedStyle,
+    page_index: usize,
+    page_count: usize,
+    size: PageSize,
+    margins: PageMargins,
+}
+
+impl<'a> DynamicCtx<'a, '_> {
+    fn layout(
+        &self,
+        dc: &'a DynamicContent,
+        kind: DynamicKind,
+        y: f32,
+    ) -> Result<Vec<PageItem>, PdfMakeError> {
+        match dc {
+            DynamicContent::Static(input) => self.layout_fixed(&input.as_slice(), y),
+            DynamicContent::Callback(cb) => {
+                let id = CallbackId(cb.cb_id);
+                let node = if kind == DynamicKind::Background {
+                    self.opts
+                        .callbacks
+                        .resolve_background(id, self.page_index + 1, self.size)?
+                } else {
+                    self.opts.callbacks.resolve_dynamic_content(
+                        id,
+                        self.page_index + 1,
+                        self.page_count,
+                        self.size,
+                    )?
+                };
+                match node {
+                    Some(n) => self.layout_fixed(&[&n], y),
+                    None => Ok(Vec::new()),
+                }
+            }
         }
     }
 
-    engine.pages.push(LaidOutPage {
-        size: default_page_size,
-        spans: Vec::new(),
-    });
-    engine.layout_content_input(&doc.content, &base_style)?;
+    /// Lays out nodes in a non-paginating area spanning the full page width at `y`.
+    fn layout_fixed<'n>(
+        &self,
+        nodes: &[&'n ContentNode],
+        y: f32,
+    ) -> Result<Vec<PageItem>, PdfMakeError>
+    where
+        'a: 'n,
+    {
+        let mut engine: LayoutEngine<'n> = LayoutEngine::new(
+            self.fonts,
+            self.vfs,
+            self.doc.styles.as_ref(),
+            UnbreakableOverflowPolicy::AllowBreak,
+            self.opts,
+            self.size,
+            self.margins,
+        );
+        engine.fixed_area = true;
+        engine.area_left = 0.0;
+        engine.area_width = self.size.width.max(1.0);
+        engine
+            .pages
+            .push(LaidOutPage::new(self.size, self.margins, 0));
+        engine.cursor_y = y;
+        for node in nodes {
+            engine.layout_node(node, self.base)?;
+        }
+        Ok(std::mem::take(&mut engine.pages[0].items))
+    }
+}
 
-    Ok(LayoutResult {
-        pages: engine.pages,
-    })
+/// Node bookkeeping for `pageBreakBefore`.
+struct NodeRecord {
+    key: usize,
+    info: NodeInfo,
+    start_page: usize,
+    end_page: usize,
+    has_explicit_break: bool,
+}
+
+/// Rollback point for unbreakable blocks and table rows.
+struct Snapshot {
+    pages_len: usize,
+    current_page: usize,
+    /// Item counts of pages `current_page..` at snapshot time.
+    item_lens: Vec<usize>,
+    cursor_y: f32,
+    records_len: usize,
 }
 
 struct LayoutEngine<'a> {
     page_size: PageSize,
     margins: PageMargins,
+    section: usize,
     area_left: f32,
     area_width: f32,
     pages: Vec<LaidOutPage>,
@@ -283,12 +590,66 @@ struct LayoutEngine<'a> {
     vfs: &'a VirtualFileSystem,
     named_styles: Option<&'a HashMap<String, Style>>,
     overflow_policy: UnbreakableOverflowPolicy,
+    opts: LayoutOptions<'a>,
+    /// Node keys that get a forced page break (from `pageBreakBefore`).
+    forced: HashSet<usize>,
+    /// Whether to record nodes for `pageBreakBefore`.
+    track: bool,
+    records: Vec<NodeRecord>,
+    record_index: HashMap<usize, usize>,
+    /// Header/footer/background mode: never paginate.
+    fixed_area: bool,
+    /// Tables currently being laid out whose header rows repeat on new pages.
+    table_stack: Vec<Rc<TableCtx<'a>>>,
+    repeating_headers: bool,
 }
 
 impl<'a> LayoutEngine<'a> {
+    fn new(
+        fonts: &'a FontRegistry,
+        vfs: &'a VirtualFileSystem,
+        named_styles: Option<&'a HashMap<String, Style>>,
+        overflow_policy: UnbreakableOverflowPolicy,
+        opts: LayoutOptions<'a>,
+        page_size: PageSize,
+        margins: PageMargins,
+    ) -> Self {
+        let mut engine = Self {
+            page_size,
+            margins,
+            section: 0,
+            area_left: 0.0,
+            area_width: 1.0,
+            pages: Vec::new(),
+            current_page: 0,
+            cursor_y: margins.top,
+            fonts,
+            vfs,
+            named_styles,
+            overflow_policy,
+            opts,
+            forced: HashSet::new(),
+            track: false,
+            records: Vec::new(),
+            record_index: HashMap::new(),
+            fixed_area: false,
+            table_stack: Vec::new(),
+            repeating_headers: false,
+        };
+        engine.set_geometry(page_size, margins);
+        engine
+    }
+
+    fn set_geometry(&mut self, size: PageSize, margins: PageMargins) {
+        self.page_size = size;
+        self.margins = margins;
+        self.area_left = margins.left;
+        self.area_width = (size.width - margins.left - margins.right).max(1.0);
+    }
+
     fn layout_content_input(
         &mut self,
-        input: &ContentInput,
+        input: &'a ContentInput,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
         for node in input.as_slice() {
@@ -297,74 +658,226 @@ impl<'a> LayoutEngine<'a> {
         Ok(())
     }
 
-    fn new_page(&mut self) {
+    fn new_page(&mut self) -> Result<(), PdfMakeError> {
+        if self.fixed_area {
+            return Ok(());
+        }
         if self.current_page + 1 < self.pages.len() {
             self.current_page += 1;
-        } else {
-            self.pages.push(LaidOutPage {
-                size: self.page_size,
-                spans: Vec::new(),
-            });
-            self.current_page = self.pages.len() - 1;
+            self.cursor_y = self.pages[self.current_page].flow_top;
+            return Ok(());
         }
+        self.pages
+            .push(LaidOutPage::new(self.page_size, self.margins, self.section));
+        self.current_page = self.pages.len() - 1;
         self.cursor_y = self.margins.top;
+        if !self.table_stack.is_empty() && !self.repeating_headers {
+            self.repeat_table_headers()?;
+        }
+        Ok(())
     }
 
     fn max_y(&self) -> f32 {
-        self.page_size.height - self.margins.bottom
+        if self.fixed_area {
+            f32::INFINITY
+        } else {
+            self.page_size.height - self.margins.bottom
+        }
+    }
+
+    fn page_bottom(&self, page: usize) -> f32 {
+        let p = &self.pages[page];
+        p.size.height - p.margins.bottom
+    }
+
+    fn at_flow_top(&self) -> bool {
+        (self.cursor_y - self.pages[self.current_page].flow_top).abs() < 0.5
+    }
+
+    /// Breaks to a new page if `h` does not fit (unless already at the top of a page).
+    fn ensure_space(&mut self, h: f32) -> Result<(), PdfMakeError> {
+        if self.cursor_y + h > self.max_y() && !self.at_flow_top() {
+            self.new_page()?;
+        }
+        Ok(())
+    }
+
+    fn push_item(&mut self, item: PageItem) {
+        let cp = self.current_page;
+        self.pages[cp].items.push(item);
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot {
+            pages_len: self.pages.len(),
+            current_page: self.current_page,
+            item_lens: self.pages[self.current_page..]
+                .iter()
+                .map(|p| p.items.len())
+                .collect(),
+            cursor_y: self.cursor_y,
+            records_len: self.records.len(),
+        }
+    }
+
+    fn restore(&mut self, snap: &Snapshot) {
+        self.pages.truncate(snap.pages_len);
+        for (i, len) in snap.item_lens.iter().enumerate() {
+            if let Some(page) = self.pages.get_mut(snap.current_page + i) {
+                page.items.truncate(*len);
+            }
+        }
+        self.current_page = snap.current_page;
+        self.cursor_y = snap.cursor_y;
+        for rec in self
+            .records
+            .drain(snap.records_len.min(self.records.len())..)
+        {
+            self.record_index.remove(&rec.key);
+        }
+    }
+
+    fn begin_record(&mut self, key: usize, node: &ContentNode) -> Option<usize> {
+        if !self.track || self.record_index.contains_key(&key) {
+            return None;
+        }
+        let obj = match node {
+            ContentNode::Object(o) => Some(o.as_ref()),
+            _ => None,
+        };
+        let idx = self.records.len();
+        self.records.push(NodeRecord {
+            key,
+            info: NodeInfo {
+                id: obj.and_then(|o| o.id.clone()),
+                headline_level: obj.and_then(|o| o.headline_level),
+                text: flatten_text(node),
+                style: obj.and_then(|o| o.style.clone()),
+                page_break: obj.and_then(|o| o.page_break),
+                page_orientation: obj.and_then(|o| o.page_orientation),
+                node_type: node_type(node),
+                page_numbers: Vec::new(),
+                pages: 0,
+                start_position: self.start_position(),
+            },
+            start_page: self.current_page,
+            end_page: self.current_page,
+            has_explicit_break: obj.is_some_and(|o| o.page_break.is_some()),
+        });
+        self.record_index.insert(key, idx);
+        Some(idx)
+    }
+
+    fn start_position(&self) -> StartPosition {
+        let inner_h = (self.page_size.height - self.margins.top - self.margins.bottom).max(1.0);
+        let inner_w = (self.page_size.width - self.margins.left - self.margins.right).max(1.0);
+        StartPosition {
+            page_number: self.current_page + 1,
+            left: self.area_left,
+            top: self.cursor_y,
+            vertical_ratio: (self.cursor_y - self.margins.top) / inner_h,
+            horizontal_ratio: (self.area_left - self.margins.left) / inner_w,
+            page_inner_height: inner_h,
+            page_inner_width: inner_w,
+            page_orientation: if self.page_size.width > self.page_size.height {
+                PageOrientation::Landscape
+            } else {
+                PageOrientation::Portrait
+            },
+        }
+    }
+
+    fn restart_record(&mut self, idx: Option<usize>) {
+        if let Some(i) = idx {
+            let pos = self.start_position();
+            let page = self.current_page;
+            if let Some(rec) = self.records.get_mut(i) {
+                rec.info.start_position = pos;
+                rec.start_page = page;
+                rec.end_page = page;
+            }
+        }
+    }
+
+    fn end_record(&mut self, idx: Option<usize>) {
+        if let Some(i) = idx {
+            let page = self.current_page;
+            if let Some(rec) = self.records.get_mut(i) {
+                rec.end_page = rec.end_page.max(page);
+            }
+        }
     }
 
     fn layout_node(
         &mut self,
-        node: &ContentNode,
+        node: &'a ContentNode,
         parent_style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
+        let key = node as *const ContentNode as usize;
         match node {
-            ContentNode::Text(s) => self.layout_text(s, parent_style),
-            ContentNode::Number(n) => self.layout_text(&n.to_string(), parent_style),
             ContentNode::Array(items) => {
                 for item in items {
                     self.layout_node(item, parent_style)?;
                 }
                 Ok(())
             }
-            ContentNode::Object(obj) => {
-                if obj.unbreakable == Some(true) {
-                    return self.layout_unbreakable(obj, parent_style);
+            ContentNode::Text(_) | ContentNode::Number(_) => {
+                if self.forced.contains(&key) {
+                    self.new_page()?;
                 }
-                self.layout_object_inner(obj, parent_style)
+                let rec = self.begin_record(key, node);
+                match node {
+                    ContentNode::Text(s) => self.layout_text(s, parent_style)?,
+                    ContentNode::Number(n) => self.layout_text(&n.to_string(), parent_style)?,
+                    _ => {}
+                }
+                self.end_record(rec);
+                Ok(())
+            }
+            ContentNode::Object(obj) => {
+                if obj.page_break == Some(PageBreak::Before) || self.forced.contains(&key) {
+                    self.new_page()?;
+                }
+                let rec = self.begin_record(key, node);
+                if obj.unbreakable == Some(true) {
+                    self.layout_unbreakable(obj, parent_style, rec)?;
+                } else {
+                    self.layout_object_inner(obj, parent_style)?;
+                }
+                self.end_record(rec);
+                if obj.page_break == Some(PageBreak::After) {
+                    self.new_page()?;
+                }
+                Ok(())
             }
         }
     }
 
     fn layout_unbreakable(
         &mut self,
-        obj: &ContentObject,
+        obj: &'a ContentObject,
         parent_style: &ResolvedStyle,
+        rec: Option<usize>,
     ) -> Result<(), PdfMakeError> {
-        let snap_pages_len = self.pages.len();
-        let snap_current_page = self.current_page;
-        let snap_spans_len = self.pages[snap_current_page].spans.len();
-        let snap_cursor_y = self.cursor_y;
+        let snap = self.snapshot();
+        let start_page = self.current_page;
+        let was_at_top = self.at_flow_top();
 
         self.layout_object_inner(obj, parent_style)?;
 
-        // Check if laying out the block caused a page break
-        if self.current_page > snap_current_page {
-            // Rollback
-            self.pages.truncate(snap_pages_len);
-            self.current_page = snap_current_page;
-            self.pages[snap_current_page].spans.truncate(snap_spans_len);
-            self.cursor_y = snap_cursor_y;
-
-            // Start on a fresh page and try again
-            self.new_page();
-            let fresh_page = self.current_page;
-            self.layout_object_inner(obj, parent_style)?;
-
-            if self.current_page > fresh_page
-                && self.overflow_policy == UnbreakableOverflowPolicy::Error
-            {
+        if self.current_page > start_page {
+            if !was_at_top {
+                // Roll back and retry on a fresh page.
+                self.restore(&snap);
+                self.new_page()?;
+                self.restart_record(rec);
+                let fresh_page = self.current_page;
+                self.layout_object_inner(obj, parent_style)?;
+                if self.current_page <= fresh_page {
+                    return Ok(());
+                }
+            }
+            if self.overflow_policy == UnbreakableOverflowPolicy::Error {
                 return Err(PdfMakeError::InvalidDocument(
                     "unbreakable block exceeds single page height".to_string(),
                 ));
@@ -375,20 +888,11 @@ impl<'a> LayoutEngine<'a> {
 
     fn layout_object_inner(
         &mut self,
-        obj: &ContentObject,
+        obj: &'a ContentObject,
         parent_style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
-        if obj.page_break == Some(PageBreak::Before) {
-            self.new_page();
-        }
-
         let mut style = parent_style.clone();
-        style.margin = PageMargins {
-            left: 0.0,
-            top: 0.0,
-            right: 0.0,
-            bottom: 0.0,
-        };
+        style.margin = ZERO_MARGINS;
         style.apply_object(obj, self.named_styles);
 
         self.cursor_y += style.margin.top;
@@ -407,7 +911,12 @@ impl<'a> LayoutEngine<'a> {
         } else if let Some(ref cols) = obj.columns {
             self.layout_columns(cols, obj.column_gap.unwrap_or(0.0), &style)?;
         } else if let Some(ref items) = obj.ul {
-            self.layout_unordered_list(items, obj.list_type.as_deref(), obj.marker_color.as_deref(), &style)?;
+            self.layout_unordered_list(
+                items,
+                obj.list_type.as_deref(),
+                obj.marker_color.as_deref(),
+                &style,
+            )?;
         } else if let Some(ref items) = obj.ol {
             self.layout_ordered_list(
                 items,
@@ -417,21 +926,19 @@ impl<'a> LayoutEngine<'a> {
                 obj.marker_color.as_deref(),
                 &style,
             )?;
+        } else if let Some(ref table) = obj.table {
+            self.layout_table(table, obj.layout.as_ref(), &style)?;
         }
 
         self.area_left = saved_left;
         self.area_width = saved_width;
         self.cursor_y += style.margin.bottom;
-
-        if obj.page_break == Some(PageBreak::After) {
-            self.new_page();
-        }
         Ok(())
     }
 
     fn layout_columns(
         &mut self,
-        cols: &[ContentNode],
+        cols: &'a [ContentNode],
         gap: f32,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
@@ -478,7 +985,7 @@ impl<'a> LayoutEngine<'a> {
 
     fn resolve_column_widths(
         &self,
-        cols: &[ContentNode],
+        cols: &'a [ContentNode],
         avail: f32,
         style: &ResolvedStyle,
     ) -> Result<Vec<f32>, PdfMakeError> {
@@ -497,7 +1004,7 @@ impl<'a> LayoutEngine<'a> {
                     used += *w;
                 }
                 Some(Dimension::Keyword(k)) if k == "auto" => {
-                    let intrinsic = self.estimate_intrinsic_width(col, style)?;
+                    let intrinsic = self.measure_min_max(col, style)?.1;
                     resolved[i] = Some(intrinsic);
                     used += intrinsic;
                 }
@@ -519,42 +1026,97 @@ impl<'a> LayoutEngine<'a> {
             0.0
         };
 
-        Ok(resolved
-            .into_iter()
-            .map(|w| w.unwrap_or(star_w))
-            .collect())
+        Ok(resolved.into_iter().map(|w| w.unwrap_or(star_w)).collect())
     }
 
-    fn estimate_intrinsic_width(
+    /// Returns the (minimum, maximum) intrinsic width of a node, including horizontal margins.
+    fn measure_min_max(
         &self,
-        node: &ContentNode,
+        node: &'a ContentNode,
         style: &ResolvedStyle,
-    ) -> Result<f32, PdfMakeError> {
+    ) -> Result<(f32, f32), PdfMakeError> {
         match node {
-            ContentNode::Text(s) => Ok(self.measure_run(s, style)?.0),
-            ContentNode::Number(n) => Ok(self.measure_run(&n.to_string(), style)?.0),
+            ContentNode::Text(s) => self.text_min_max(&[(s.clone(), style.clone())]),
+            ContentNode::Number(n) => self.text_min_max(&[(n.to_string(), style.clone())]),
+            ContentNode::Array(items) => {
+                let mut out = (0.0f32, 0.0f32);
+                for item in items {
+                    let (mn, mx) = self.measure_min_max(item, style)?;
+                    out = (out.0.max(mn), out.1.max(mx));
+                }
+                Ok(out)
+            }
             ContentNode::Object(obj) => {
                 let mut s = style.clone();
+                s.margin = ZERO_MARGINS;
                 s.apply_object(obj, self.named_styles);
-                if let Some(ref t) = obj.text {
-                    self.estimate_intrinsic_width(t, &s)
+                let horiz = s.margin.left + s.margin.right;
+                if let Some(Dimension::Fixed(w)) = obj.width {
+                    return Ok((w + horiz, w + horiz));
+                }
+                let (mn, mx) = if let Some(ref t) = obj.text {
+                    let mut runs = Vec::new();
+                    self.collect_inline_runs(t, &s, &mut runs);
+                    self.text_min_max(&runs)?
+                } else if let Some(ref stack) = obj.stack {
+                    let mut out = (0.0f32, 0.0f32);
+                    for child in stack {
+                        let (a, b) = self.measure_min_max(child, &s)?;
+                        out = (out.0.max(a), out.1.max(b));
+                    }
+                    out
+                } else if let Some(ref cols) = obj.columns {
+                    let gap = obj.column_gap.unwrap_or(0.0) * cols.len().saturating_sub(1) as f32;
+                    let mut out = (gap, gap);
+                    for child in cols {
+                        let (a, b) = self.measure_min_max(child, &s)?;
+                        out = (out.0 + a, out.1 + b);
+                    }
+                    out
+                } else if let Some(items) = obj.ul.as_ref().or(obj.ol.as_ref()) {
+                    let mut out = (0.0f32, 0.0f32);
+                    for child in items {
+                        let (a, b) = self.measure_min_max(child, &s)?;
+                        out = (out.0.max(a), out.1.max(b));
+                    }
+                    (out.0 + LIST_INDENT, out.1 + LIST_INDENT)
+                } else if let Some(ref table) = obj.table {
+                    self.measure_table(table, obj.layout.as_ref(), &s)?
                 } else {
-                    Ok(0.0)
-                }
-            }
-            ContentNode::Array(items) => {
-                let mut max_w = 0.0f32;
-                for item in items {
-                    max_w = max_w.max(self.estimate_intrinsic_width(item, style)?);
-                }
-                Ok(max_w)
+                    (0.0, 0.0)
+                };
+                Ok((mn + horiz, mx + horiz))
             }
         }
     }
 
+    /// Min = widest word; max = widest explicit line of the concatenated runs.
+    fn text_min_max(&self, runs: &[(String, ResolvedStyle)]) -> Result<(f32, f32), PdfMakeError> {
+        let mut min_w = 0.0f32;
+        let mut max_w = 0.0f32;
+        let mut line_w = 0.0f32;
+        for (text, style) in runs {
+            for (i, line) in text.split('\n').enumerate() {
+                if i > 0 {
+                    max_w = max_w.max(line_w);
+                    line_w = 0.0;
+                }
+                if line.is_empty() {
+                    continue;
+                }
+                line_w += self.measure_run(line, style)?.0;
+                for word in line.split_whitespace() {
+                    min_w = min_w.max(self.measure_run(word, style)?.0);
+                }
+            }
+        }
+        max_w = max_w.max(line_w);
+        Ok((min_w, max_w.max(min_w)))
+    }
+
     fn layout_unordered_list(
         &mut self,
-        items: &[ContentNode],
+        items: &'a [ContentNode],
         list_type: Option<&str>,
         marker_color: Option<&str>,
         style: &ResolvedStyle,
@@ -574,7 +1136,7 @@ impl<'a> LayoutEngine<'a> {
 
     fn layout_ordered_list(
         &mut self,
-        items: &[ContentNode],
+        items: &'a [ContentNode],
         list_type: Option<&str>,
         start: i32,
         reversed: bool,
@@ -611,7 +1173,7 @@ impl<'a> LayoutEngine<'a> {
 
     fn layout_list_items<F>(
         &mut self,
-        items: &[ContentNode],
+        items: &'a [ContentNode],
         marker_fn: F,
         marker_style: &ResolvedStyle,
         body_style: &ResolvedStyle,
@@ -619,7 +1181,6 @@ impl<'a> LayoutEngine<'a> {
     where
         F: Fn(usize) -> String,
     {
-        let indent = 18.0f32;
         let saved_left = self.area_left;
         let saved_width = self.area_width;
 
@@ -627,13 +1188,12 @@ impl<'a> LayoutEngine<'a> {
             let marker = marker_fn(idx);
             if !marker.is_empty() {
                 let (_, line_h, ascender) = self.measure_run(&marker, marker_style)?;
-                if self.cursor_y + line_h > self.max_y() {
-                    self.new_page();
-                }
+                self.ensure_space(line_h)?;
                 let run = self.shape_for_style(&marker, marker_style)?;
-                self.pages[self.current_page].spans.push(PositionedSpan {
+                let y_baseline = self.cursor_y + ascender;
+                self.push_item(PageItem::Text(PositionedSpan {
                     x: saved_left,
-                    y_baseline: self.cursor_y + ascender,
+                    y_baseline,
                     width: run.width,
                     height: line_h,
                     ascender,
@@ -645,11 +1205,11 @@ impl<'a> LayoutEngine<'a> {
                     color: marker_style.color,
                     background: None,
                     decoration: None,
-                });
+                }));
             }
 
-            self.area_left = saved_left + indent;
-            self.area_width = (saved_width - indent).max(1.0);
+            self.area_left = saved_left + LIST_INDENT;
+            self.area_width = (saved_width - LIST_INDENT).max(1.0);
             self.layout_node(item, body_style)?;
         }
 
@@ -660,7 +1220,7 @@ impl<'a> LayoutEngine<'a> {
 
     fn layout_text_node(
         &mut self,
-        node: &ContentNode,
+        node: &'a ContentNode,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
         match node {
@@ -730,7 +1290,8 @@ impl<'a> LayoutEngine<'a> {
                     line_spans.push((para.to_string(), style.clone(), full_w, line_h, asc));
                     line_w += full_w;
                 } else {
-                    let wrapped = wrap_text_uax14(para, avail, |s| Ok(self.measure_run(s, style)?.0))?;
+                    let wrapped =
+                        wrap_text_uax14(para, avail, |s| Ok(self.measure_run(s, style)?.0))?;
                     for (w_idx, w_line) in wrapped.into_iter().enumerate() {
                         if w_idx > 0 {
                             self.flush_inline_line(&line_spans, line_w, para_style)?;
@@ -765,9 +1326,7 @@ impl<'a> LayoutEngine<'a> {
         let max_h = spans.iter().map(|s| s.3).fold(0.0f32, f32::max);
         let max_asc = spans.iter().map(|s| s.4).fold(0.0f32, f32::max);
 
-        if self.cursor_y + max_h > self.max_y() {
-            self.new_page();
-        }
+        self.ensure_space(max_h)?;
 
         let mut x = match para_style.alignment {
             Alignment::Left | Alignment::Justify => self.area_left,
@@ -778,7 +1337,7 @@ impl<'a> LayoutEngine<'a> {
 
         for (text, style, w, h, asc) in spans {
             let shaped = self.shape_for_style(text, style)?;
-            self.pages[self.current_page].spans.push(PositionedSpan {
+            self.push_item(PageItem::Text(PositionedSpan {
                 x,
                 y_baseline,
                 width: *w,
@@ -792,7 +1351,7 @@ impl<'a> LayoutEngine<'a> {
                 color: style.color,
                 background: style.background,
                 decoration: style.decoration.clone(),
-            });
+            }));
             x += *w;
         }
         self.cursor_y += max_h;
@@ -805,14 +1364,19 @@ impl<'a> LayoutEngine<'a> {
         style: &ResolvedStyle,
     ) -> Result<shaping::ShapedRun, PdfMakeError> {
         let font_style = style.font_style();
-        if let Ok((_, bytes)) = self.fonts.resolve_font(&style.font, font_style, self.vfs) {
-            shape_text(text, Some(bytes), style.font_size, style.character_spacing)
-        } else if self.fonts.get(&style.font).is_none() && self.fonts.default_family_name().is_none()
-        {
-            shape_text(text, None, style.font_size, style.character_spacing)
-        } else {
-            self.fonts.resolve_font(&style.font, font_style, self.vfs)?;
-            unreachable!()
+        match self.fonts.resolve_font(&style.font, font_style, self.vfs) {
+            Ok((_, bytes)) => {
+                shape_text(text, Some(bytes), style.font_size, style.character_spacing)
+            }
+            Err(e) => {
+                if self.fonts.get(&style.font).is_none()
+                    && self.fonts.default_family_name().is_none()
+                {
+                    shape_text(text, None, style.font_size, style.character_spacing)
+                } else {
+                    Err(e)
+                }
+            }
         }
     }
 
@@ -822,21 +1386,27 @@ impl<'a> LayoutEngine<'a> {
         style: &ResolvedStyle,
     ) -> Result<(f32, f32, f32), PdfMakeError> {
         let font_style = style.font_style();
-        if let Ok((_, bytes)) = self.fonts.resolve_font(&style.font, font_style, self.vfs) {
-            let metrics = FontMetrics::parse(bytes)?;
-            let shaped = shape_text(text, Some(bytes), style.font_size, style.character_spacing)?;
-            let line_h = metrics.line_height_pt(style.font_size, style.line_height);
-            let ascender = metrics.ascender_pt(style.font_size);
-            Ok((shaped.width, line_h, ascender))
-        } else if self.fonts.get(&style.font).is_none() && self.fonts.default_family_name().is_none()
-        {
-            let shaped = shape_text(text, None, style.font_size, style.character_spacing)?;
-            let line_h = style.font_size * 1.15 * style.line_height;
-            let ascender = style.font_size * 0.8;
-            Ok((shaped.width, line_h, ascender))
-        } else {
-            self.fonts.resolve_font(&style.font, font_style, self.vfs)?;
-            unreachable!()
+        match self.fonts.resolve_font(&style.font, font_style, self.vfs) {
+            Ok((_, bytes)) => {
+                let metrics = FontMetrics::parse(bytes)?;
+                let shaped =
+                    shape_text(text, Some(bytes), style.font_size, style.character_spacing)?;
+                let line_h = metrics.line_height_pt(style.font_size, style.line_height);
+                let ascender = metrics.ascender_pt(style.font_size);
+                Ok((shaped.width, line_h, ascender))
+            }
+            Err(e) => {
+                if self.fonts.get(&style.font).is_none()
+                    && self.fonts.default_family_name().is_none()
+                {
+                    let shaped = shape_text(text, None, style.font_size, style.character_spacing)?;
+                    let line_h = style.font_size * 1.15 * style.line_height;
+                    let ascender = style.font_size * 0.8;
+                    Ok((shaped.width, line_h, ascender))
+                } else {
+                    Err(e)
+                }
+            }
         }
     }
 
@@ -846,9 +1416,7 @@ impl<'a> LayoutEngine<'a> {
         let wrapped = wrap_text_uax14(text, avail_width, |s| Ok(self.measure_run(s, style)?.0))?;
 
         for line_text in wrapped {
-            if self.cursor_y + line_h > self.max_y() {
-                self.new_page();
-            }
+            self.ensure_space(line_h)?;
             if line_text.is_empty() {
                 self.cursor_y += line_h;
                 continue;
@@ -861,7 +1429,7 @@ impl<'a> LayoutEngine<'a> {
             };
             let y_baseline = self.cursor_y + ascender;
 
-            self.pages[self.current_page].spans.push(PositionedSpan {
+            self.push_item(PageItem::Text(PositionedSpan {
                 x,
                 y_baseline,
                 width: run.width,
@@ -875,10 +1443,50 @@ impl<'a> LayoutEngine<'a> {
                 color: style.color,
                 background: style.background,
                 decoration: style.decoration.clone(),
-            });
+            }));
             self.cursor_y += line_h;
         }
         Ok(())
+    }
+}
+
+fn flatten_text(node: &ContentNode) -> Option<String> {
+    match node {
+        ContentNode::Text(s) => Some(s.clone()),
+        ContentNode::Number(n) => Some(n.to_string()),
+        ContentNode::Array(items) => {
+            let parts: Vec<String> = items.iter().filter_map(flatten_text).collect();
+            (!parts.is_empty()).then(|| parts.concat())
+        }
+        ContentNode::Object(obj) => obj.text.as_deref().and_then(flatten_text),
+    }
+}
+
+fn node_type(node: &ContentNode) -> &'static str {
+    match node {
+        ContentNode::Text(_) | ContentNode::Number(_) => "text",
+        ContentNode::Array(_) => "stack",
+        ContentNode::Object(o) => {
+            if o.text.is_some() {
+                "text"
+            } else if o.stack.is_some() {
+                "stack"
+            } else if o.columns.is_some() {
+                "columns"
+            } else if o.ul.is_some() {
+                "ul"
+            } else if o.ol.is_some() {
+                "ol"
+            } else if o.table.is_some() {
+                "table"
+            } else if o.image.is_some() {
+                "image"
+            } else if o.svg.is_some() {
+                "svg"
+            } else {
+                "unknown"
+            }
+        }
     }
 }
 

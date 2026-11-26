@@ -1,4 +1,8 @@
-import type { OutputDocumentBrowser as IOutputDocumentBrowser, PdfCreateOptions } from "./types.js";
+import type {
+  CustomTableLayout,
+  OutputDocumentBrowser as IOutputDocumentBrowser,
+  PdfCreateOptions,
+} from "./types.js";
 import { extractCallbacks } from "./callbackMap.js";
 
 export interface WasmOutputHandle {
@@ -18,30 +22,51 @@ export interface WasmPdfMakeHandle {
 
 export class OutputDocumentBrowser implements IOutputDocumentBrowser {
   private cachedOutput: Promise<WasmOutputHandle> | null = null;
+  private cachedPrintOutput: Promise<WasmOutputHandle> | null = null;
 
   constructor(
     private readonly getWasm: () => Promise<WasmPdfMakeHandle>,
     private readonly docDefinition: unknown,
     private readonly options: PdfCreateOptions | undefined,
-    private readonly defaultProgressCb: ((progress: number) => void) | null
+    private readonly defaultProgressCb: ((progress: number) => void) | null,
+    private readonly registeredTableLayouts: Record<string, CustomTableLayout> = {}
   ) {}
+
+  private generate(openActionAsPrint: boolean): Promise<WasmOutputHandle> {
+    return (async () => {
+      const wasm = await this.getWasm();
+      const tableLayouts = {
+        ...this.registeredTableLayouts,
+        ...(this.options?.tableLayouts ?? {}),
+      } as Record<string, unknown>;
+      const { sanitized, sanitizedTableLayouts, invokeCallback } = extractCallbacks(
+        this.docDefinition,
+        tableLayouts
+      );
+      const progressCb = this.options?.progressCallback ?? this.defaultProgressCb ?? null;
+      const coreOptions = {
+        openActionAsPrint,
+        tableLayouts: sanitizedTableLayouts,
+      };
+      return wasm.createPdf(sanitized, coreOptions, invokeCallback, progressCb);
+    })();
+  }
 
   private ensureGenerated(): Promise<WasmOutputHandle> {
     if (!this.cachedOutput) {
-      this.cachedOutput = (async () => {
-        const wasm = await this.getWasm();
-        const { sanitized, invokeCallback } = extractCallbacks(
-          this.docDefinition,
-          this.options?.tableLayouts as Record<string, unknown> | undefined
-        );
-        const progressCb = this.options?.progressCallback ?? this.defaultProgressCb ?? null;
-        const coreOptions = {
-          openActionAsPrint: this.options?.openActionAsPrint ?? false,
-        };
-        return wasm.createPdf(sanitized, coreOptions, invokeCallback, progressCb);
-      })();
+      this.cachedOutput = this.generate(this.options?.openActionAsPrint ?? false);
     }
     return this.cachedOutput;
+  }
+
+  private ensurePrintGenerated(): Promise<WasmOutputHandle> {
+    if (this.options?.openActionAsPrint) {
+      return this.ensureGenerated();
+    }
+    if (!this.cachedPrintOutput) {
+      this.cachedPrintOutput = this.generate(true);
+    }
+    return this.cachedPrintOutput;
   }
 
   async getBuffer(): Promise<Uint8Array> {
@@ -91,17 +116,16 @@ export class OutputDocumentBrowser implements IOutputDocumentBrowser {
     }
   }
 
+  /** Opens the PDF with an embedded `/OpenAction` Print, so the viewer shows the print dialog. */
   async print(win?: Window | null): Promise<void> {
+    // Open the window synchronously (before awaiting) so popup blockers allow it.
     const target = win ?? window.open("", "_blank");
-    const blob = await this.getBlob();
-    const url = URL.createObjectURL(blob);
-    if (target) {
-      target.location.href = url;
-      target.addEventListener("load", () => {
-        target.print();
-      });
-    } else {
+    if (!target) {
       throw new Error("Unable to open PDF window for printing");
     }
+    const out = await this.ensurePrintGenerated();
+    const bytes = out.bytes();
+    const blob = new Blob([bytes as Uint8Array<ArrayBuffer>], { type: "application/pdf" });
+    target.location.href = URL.createObjectURL(blob);
   }
 }

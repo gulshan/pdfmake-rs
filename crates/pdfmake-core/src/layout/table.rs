@@ -1,0 +1,908 @@
+//! Table layout: column width calculation, row/col spans, borders, fills,
+//! repeated header rows, `dontBreakRows` and `keepWithHeaderRows`.
+
+use std::rc::Rc;
+
+use super::{LayoutEngine, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
+use crate::callbacks::{CallbackResolver, TableNodeInfo};
+use crate::model::{
+    CallbackId, Color, ContentNode, ContentObject, Dimension, InlineTableLayout, LayoutColor,
+    LayoutNumber, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
+};
+use crate::table_layouts::{builtin_table_layout, TableLayout, DEFAULT_TABLE_LAYOUT};
+use crate::PdfMakeError;
+
+type Res<T> = Result<T, PdfMakeError>;
+
+#[derive(Clone, Copy)]
+enum LayoutRef<'a> {
+    Native(&'a dyn TableLayout),
+    Inline(&'a InlineTableLayout),
+}
+
+/// Resolves layout values from a native `TableLayout` or an inline/JS layout definition.
+/// Inline layouts fall back to pdfmake's default layout for missing properties.
+#[derive(Clone, Copy)]
+struct TableStyler<'a> {
+    layout: LayoutRef<'a>,
+    callbacks: &'a dyn CallbackResolver,
+}
+
+impl TableStyler<'_> {
+    fn number(
+        &self,
+        v: Option<&LayoutNumber>,
+        idx: usize,
+        node: &TableNodeInfo,
+        col: Option<usize>,
+        default: f32,
+    ) -> Res<f32> {
+        match v {
+            None => Ok(default),
+            Some(LayoutNumber::Static(n)) => Ok(*n),
+            Some(LayoutNumber::Callback(cb)) => Ok(self
+                .callbacks
+                .resolve_table_number(CallbackId(cb.cb_id), idx, node, col)?
+                .unwrap_or(default)),
+        }
+    }
+
+    fn color(
+        &self,
+        v: Option<&LayoutColor>,
+        idx: usize,
+        node: &TableNodeInfo,
+        col: Option<usize>,
+        default: Option<Color>,
+    ) -> Res<Option<Color>> {
+        match v {
+            None => Ok(default),
+            Some(LayoutColor::Static(s)) => Ok(s.as_deref().and_then(Color::parse)),
+            Some(LayoutColor::Callback(cb)) => Ok(self
+                .callbacks
+                .resolve_table_color(CallbackId(cb.cb_id), idx, node, col)?
+                .as_deref()
+                .and_then(Color::parse)),
+        }
+    }
+
+    fn h_line_width(&self, i: usize, node: &TableNodeInfo) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.h_line_width(i, node)),
+            LayoutRef::Inline(s) => self.number(s.h_line_width.as_ref(), i, node, None, 1.0),
+        }
+    }
+
+    fn v_line_width(&self, i: usize, node: &TableNodeInfo) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.v_line_width(i, node)),
+            LayoutRef::Inline(s) => self.number(s.v_line_width.as_ref(), i, node, None, 1.0),
+        }
+    }
+
+    fn h_line_color(&self, i: usize, node: &TableNodeInfo) -> Res<Option<Color>> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.h_line_color(i, node)),
+            LayoutRef::Inline(s) => {
+                self.color(s.h_line_color.as_ref(), i, node, None, Some(Color::BLACK))
+            }
+        }
+    }
+
+    fn v_line_color(&self, i: usize, node: &TableNodeInfo) -> Res<Option<Color>> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.v_line_color(i, node)),
+            LayoutRef::Inline(s) => {
+                self.color(s.v_line_color.as_ref(), i, node, None, Some(Color::BLACK))
+            }
+        }
+    }
+
+    fn padding_left(&self, i: usize, node: &TableNodeInfo) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.padding_left(i, node)),
+            LayoutRef::Inline(s) => self.number(s.padding_left.as_ref(), i, node, None, 4.0),
+        }
+    }
+
+    fn padding_right(&self, i: usize, node: &TableNodeInfo) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.padding_right(i, node)),
+            LayoutRef::Inline(s) => self.number(s.padding_right.as_ref(), i, node, None, 4.0),
+        }
+    }
+
+    fn padding_top(&self, i: usize, node: &TableNodeInfo) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.padding_top(i, node)),
+            LayoutRef::Inline(s) => self.number(s.padding_top.as_ref(), i, node, None, 2.0),
+        }
+    }
+
+    fn padding_bottom(&self, i: usize, node: &TableNodeInfo) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.padding_bottom(i, node)),
+            LayoutRef::Inline(s) => self.number(s.padding_bottom.as_ref(), i, node, None, 2.0),
+        }
+    }
+
+    fn fill_color(&self, row: usize, node: &TableNodeInfo, col: usize) -> Res<Option<Color>> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.fill_color(row, node, col)),
+            LayoutRef::Inline(s) => self.color(s.fill_color.as_ref(), row, node, Some(col), None),
+        }
+    }
+
+    fn fill_opacity(&self, row: usize, node: &TableNodeInfo, col: usize) -> Res<f32> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(l.fill_opacity(row, node, col)),
+            LayoutRef::Inline(s) => self.number(s.fill_opacity.as_ref(), row, node, Some(col), 1.0),
+        }
+    }
+
+    fn default_border(&self) -> bool {
+        match self.layout {
+            LayoutRef::Native(l) => l.default_border(),
+            LayoutRef::Inline(s) => s.default_border.unwrap_or(true),
+        }
+    }
+}
+
+/// A non-placeholder cell (top-left corner of its span).
+struct Anchor<'a> {
+    node: &'a ContentNode,
+    obj: Option<&'a ContentObject>,
+    row: usize,
+    col: usize,
+    col_span: usize,
+    row_span: usize,
+}
+
+struct Grid<'a> {
+    rows: usize,
+    cols: usize,
+    anchors: Vec<Anchor<'a>>,
+    /// Anchor indices starting in each row.
+    row_anchors: Vec<Vec<usize>>,
+    /// Anchor index covering each grid slot (`None` for missing cells).
+    cover: Vec<Vec<Option<usize>>>,
+}
+
+fn build_grid(table: &TableDefinition) -> Grid<'_> {
+    let rows = table.body.len();
+    let cols = match &table.widths {
+        Some(TableWidths::PerColumn(w)) if !w.is_empty() => w.len(),
+        _ => table.body.iter().map(|r| r.len()).max().unwrap_or(0),
+    };
+    let mut cover: Vec<Vec<Option<usize>>> = vec![vec![None; cols]; rows];
+    let mut anchors = Vec::new();
+    let mut row_anchors = vec![Vec::new(); rows];
+
+    for r in 0..rows {
+        for c in 0..cols {
+            if cover[r][c].is_some() {
+                continue;
+            }
+            let Some(node) = table.body[r].get(c) else {
+                continue;
+            };
+            let obj = match node {
+                ContentNode::Object(o) => Some(o.as_ref()),
+                _ => None,
+            };
+            let col_span = obj.and_then(|o| o.col_span).unwrap_or(1).clamp(1, cols - c);
+            let row_span = obj.and_then(|o| o.row_span).unwrap_or(1).clamp(1, rows - r);
+            for row in cover.iter_mut().skip(r).take(row_span) {
+                for slot in row.iter_mut().skip(c).take(col_span) {
+                    *slot = Some(anchors.len());
+                }
+            }
+            row_anchors[r].push(anchors.len());
+            anchors.push(Anchor {
+                node,
+                obj,
+                row: r,
+                col: c,
+                col_span,
+                row_span,
+            });
+        }
+    }
+    Grid {
+        rows,
+        cols,
+        anchors,
+        row_anchors,
+        cover,
+    }
+}
+
+impl Grid<'_> {
+    /// Whether the cell covering `(row, col)` draws the given border side
+    /// (`0` left, `1` top, `2` right, `3` bottom).
+    fn side_drawn_by(&self, row: usize, col: usize, side: usize, default: bool) -> bool {
+        match self
+            .cover
+            .get(row)
+            .and_then(|r| r.get(col))
+            .copied()
+            .flatten()
+        {
+            Some(ai) => self.anchors[ai]
+                .obj
+                .and_then(|o| o.border)
+                .map_or(default, |b| b[side]),
+            None => false,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ColSpec {
+    Fixed(f32),
+    Percent(f32),
+    Auto,
+    Star,
+}
+
+fn parse_dimension(d: Option<&Dimension>) -> ColSpec {
+    match d {
+        Some(Dimension::Fixed(w)) => ColSpec::Fixed(*w),
+        Some(Dimension::Keyword(k)) => {
+            let k = k.trim();
+            if k == "auto" {
+                ColSpec::Auto
+            } else if let Some(p) = k.strip_suffix('%') {
+                ColSpec::Percent(p.trim().parse().unwrap_or(0.0))
+            } else {
+                ColSpec::Star
+            }
+        }
+        None => ColSpec::Auto,
+    }
+}
+
+fn column_spec(table: &TableDefinition, col: usize) -> ColSpec {
+    match &table.widths {
+        Some(TableWidths::PerColumn(w)) => parse_dimension(w.get(col)),
+        Some(TableWidths::All(d)) => parse_dimension(Some(d)),
+        None => ColSpec::Auto,
+    }
+}
+
+/// pdfmake's `ColumnCalculator.buildColumnWidths`.
+fn compute_widths(specs: &[ColSpec], mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
+    let n = specs.len();
+    let mut w = vec![0.0f32; n];
+    let mut remaining = avail;
+    let mut autos = Vec::new();
+    let mut stars = Vec::new();
+
+    for (i, spec) in specs.iter().enumerate() {
+        match *spec {
+            ColSpec::Fixed(v) => {
+                w[i] = v;
+                remaining -= v;
+            }
+            ColSpec::Percent(p) => {
+                w[i] = avail * p / 100.0;
+                remaining -= w[i];
+            }
+            ColSpec::Auto => autos.push(i),
+            ColSpec::Star => stars.push(i),
+        }
+    }
+
+    let star_max_min = stars.iter().map(|&i| mins[i]).fold(0.0f32, f32::max);
+    let auto_min: f32 = autos.iter().map(|&i| mins[i]).sum();
+    let auto_max: f32 = autos.iter().map(|&i| maxs[i]).sum();
+    let min_w = auto_min + star_max_min * stars.len() as f32;
+    let max_w = auto_max + star_max_min * stars.len() as f32;
+
+    if min_w >= remaining {
+        for &i in &autos {
+            w[i] = mins[i];
+        }
+        for &i in &stars {
+            w[i] = star_max_min;
+        }
+    } else {
+        if max_w < remaining {
+            for &i in &autos {
+                w[i] = maxs[i];
+                remaining -= w[i];
+            }
+        } else {
+            let extra = remaining - min_w;
+            let spread = (max_w - min_w).max(f32::EPSILON);
+            for &i in &autos {
+                w[i] = mins[i] + (maxs[i] - mins[i]) * extra / spread;
+                remaining -= w[i];
+            }
+        }
+        if !stars.is_empty() {
+            let size = remaining.max(0.0) / stars.len() as f32;
+            for &i in &stars {
+                w[i] = size;
+            }
+        }
+    }
+    w
+}
+
+/// Everything needed to lay out (and re-lay out header) rows of one table.
+pub(super) struct TableCtx<'a> {
+    grid: Grid<'a>,
+    styler: TableStyler<'a>,
+    node: TableNodeInfo,
+    style: ResolvedStyle,
+    header_rows: usize,
+    /// Left edge of each vertical line (`cols + 1` entries).
+    col_x: Vec<f32>,
+    vlw: Vec<f32>,
+    hlw: Vec<f32>,
+    pl: Vec<f32>,
+    pr: Vec<f32>,
+    pt: Vec<f32>,
+    pb: Vec<f32>,
+    h_colors: Vec<Option<Color>>,
+    v_colors: Vec<Option<Color>>,
+    min_heights: Vec<f32>,
+}
+
+struct Prep<'a> {
+    grid: Grid<'a>,
+    styler: TableStyler<'a>,
+    node: TableNodeInfo,
+    vlw: Vec<f32>,
+    pl: Vec<f32>,
+    pr: Vec<f32>,
+    mins: Vec<f32>,
+    maxs: Vec<f32>,
+}
+
+/// A row-spanning cell waiting for its last row.
+struct ActiveSpan {
+    anchor: usize,
+    start_page: usize,
+    top: f32,
+    last_row: usize,
+    content_end: (usize, f32),
+    item_lens: Vec<usize>,
+}
+
+struct RowOut {
+    start_page: usize,
+    top: f32,
+    end_page: usize,
+    bottom: f32,
+    /// Item counts of pages `start_page..` before the row (fill insertion points).
+    item_lens: Vec<usize>,
+}
+
+fn later(a: (usize, f32), b: (usize, f32)) -> bool {
+    a.0 > b.0 || (a.0 == b.0 && a.1 > b.1)
+}
+
+fn collect<T>(range: std::ops::Range<usize>, f: impl FnMut(usize) -> Res<T>) -> Res<Vec<T>> {
+    range.map(f).collect()
+}
+
+impl<'a> LayoutEngine<'a> {
+    fn table_styler(&self, spec: Option<&'a TableLayoutSpec>) -> TableStyler<'a> {
+        let layout = match spec {
+            Some(TableLayoutSpec::Inline(l)) => LayoutRef::Inline(l),
+            Some(TableLayoutSpec::Name(name)) => {
+                if let Some(l) = self.opts.custom_table_layouts.and_then(|m| m.get(name)) {
+                    LayoutRef::Inline(l)
+                } else if let Some(l) = self.opts.table_layouts.and_then(|m| m.get(name)) {
+                    LayoutRef::Native(l.as_ref())
+                } else if let Some(l) = builtin_table_layout(name) {
+                    LayoutRef::Native(l)
+                } else {
+                    LayoutRef::Native(&DEFAULT_TABLE_LAYOUT)
+                }
+            }
+            None => LayoutRef::Native(&DEFAULT_TABLE_LAYOUT),
+        };
+        TableStyler {
+            layout,
+            callbacks: self.opts.callbacks,
+        }
+    }
+
+    fn prepare_table(
+        &self,
+        table: &'a TableDefinition,
+        spec: Option<&'a TableLayoutSpec>,
+        style: &ResolvedStyle,
+    ) -> Res<Prep<'a>> {
+        let grid = build_grid(table);
+        let styler = self.table_styler(spec);
+        let cols = grid.cols;
+        let node = TableNodeInfo {
+            row_count: grid.rows,
+            col_count: cols,
+            widths: Vec::new(),
+            header_rows: table.header_rows.unwrap_or(0),
+        };
+        let vlw = collect(0..cols + 1, |i| styler.v_line_width(i, &node))?;
+        let pl = collect(0..cols, |i| styler.padding_left(i, &node))?;
+        let pr = collect(0..cols, |i| styler.padding_right(i, &node))?;
+
+        let mut mins = vec![0.0f32; cols];
+        let mut maxs = vec![0.0f32; cols];
+        for a in grid.anchors.iter().filter(|a| a.col_span == 1) {
+            let (mn, mx) = self.measure_min_max(a.node, style)?;
+            mins[a.col] = mins[a.col].max(mn);
+            maxs[a.col] = maxs[a.col].max(mx);
+        }
+        // Widen spanned columns when a col-spanning cell needs more room.
+        for a in grid.anchors.iter().filter(|a| a.col_span > 1) {
+            let (mn, mx) = self.measure_min_max(a.node, style)?;
+            let range = a.col..a.col + a.col_span;
+            let inner: f32 = (a.col..a.col + a.col_span - 1)
+                .map(|k| pr[k] + vlw[k + 1] + pl[k + 1])
+                .sum();
+            let span = a.col_span as f32;
+            let cur_min: f32 = mins[range.clone()].iter().sum::<f32>() + inner;
+            if mn > cur_min {
+                let extra = (mn - cur_min) / span;
+                mins[range.clone()].iter_mut().for_each(|m| *m += extra);
+            }
+            let cur_max: f32 = maxs[range.clone()].iter().sum::<f32>() + inner;
+            if mx > cur_max {
+                let extra = (mx - cur_max) / span;
+                maxs[range].iter_mut().for_each(|m| *m += extra);
+            }
+        }
+        for (mx, mn) in maxs.iter_mut().zip(&mins) {
+            *mx = mx.max(*mn);
+        }
+
+        Ok(Prep {
+            grid,
+            styler,
+            node,
+            vlw,
+            pl,
+            pr,
+            mins,
+            maxs,
+        })
+    }
+
+    /// Intrinsic (min, max) width of a table, including paddings and lines.
+    pub(super) fn measure_table(
+        &self,
+        table: &'a TableDefinition,
+        spec: Option<&'a TableLayoutSpec>,
+        style: &ResolvedStyle,
+    ) -> Res<(f32, f32)> {
+        let p = self.prepare_table(table, spec, style)?;
+        let offsets: f32 =
+            p.vlw.iter().sum::<f32>() + p.pl.iter().sum::<f32>() + p.pr.iter().sum::<f32>();
+        let mut out = (offsets, offsets);
+        for c in 0..p.grid.cols {
+            match column_spec(table, c) {
+                ColSpec::Fixed(w) => {
+                    out.0 += w;
+                    out.1 += w;
+                }
+                _ => {
+                    out.0 += p.mins[c];
+                    out.1 += p.maxs[c];
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    pub(super) fn layout_table(
+        &mut self,
+        table: &'a TableDefinition,
+        spec: Option<&'a TableLayoutSpec>,
+        style: &ResolvedStyle,
+    ) -> Res<()> {
+        let prep = self.prepare_table(table, spec, style)?;
+        let (rows, cols) = (prep.grid.rows, prep.grid.cols);
+        if rows == 0 || cols == 0 {
+            return Ok(());
+        }
+
+        let offsets: f32 = prep.vlw.iter().sum::<f32>()
+            + prep.pl.iter().sum::<f32>()
+            + prep.pr.iter().sum::<f32>();
+        let avail = (self.area_width - offsets).max(0.0);
+        let specs: Vec<ColSpec> = (0..cols).map(|c| column_spec(table, c)).collect();
+        let widths = compute_widths(&specs, &prep.mins, &prep.maxs, avail);
+
+        let mut node = prep.node;
+        node.widths = widths.clone();
+        let styler = prep.styler;
+
+        let mut col_x = Vec::with_capacity(cols + 1);
+        let mut x = self.area_left;
+        col_x.push(x);
+        for c in 0..cols {
+            x += prep.vlw[c] + prep.pl[c] + widths[c] + prep.pr[c];
+            col_x.push(x);
+        }
+
+        let hlw = collect(0..rows + 1, |i| styler.h_line_width(i, &node))?;
+        let pt = collect(0..rows, |i| styler.padding_top(i, &node))?;
+        let pb = collect(0..rows, |i| styler.padding_bottom(i, &node))?;
+        let h_colors = collect(0..rows + 1, |i| styler.h_line_color(i, &node))?;
+        let v_colors = collect(0..cols + 1, |i| styler.v_line_color(i, &node))?;
+        let min_heights = match &table.heights {
+            None => vec![0.0; rows],
+            Some(TableHeights::Uniform(h)) => vec![*h; rows],
+            Some(TableHeights::PerRow(v)) => (0..rows)
+                .map(|r| v.get(r).copied().unwrap_or(0.0))
+                .collect(),
+            Some(TableHeights::Callback(cb)) => collect(0..rows, |r| {
+                Ok(self
+                    .opts
+                    .callbacks
+                    .resolve_table_number(CallbackId(cb.cb_id), r, &node, None)?
+                    .unwrap_or(0.0))
+            })?,
+        };
+
+        let header_rows = table.header_rows.unwrap_or(0).min(rows);
+        let keep = table.keep_with_header_rows.unwrap_or(0);
+        let dont_break = table.dont_break_rows.unwrap_or(false);
+        let group_end = if header_rows > 0 {
+            (header_rows + keep).min(rows)
+        } else {
+            0
+        };
+
+        let ctx = Rc::new(TableCtx {
+            grid: prep.grid,
+            styler,
+            node,
+            style: style.clone(),
+            header_rows,
+            col_x,
+            vlw: prep.vlw,
+            hlw,
+            pl: prep.pl,
+            pr: prep.pr,
+            pt,
+            pb,
+            h_colors,
+            v_colors,
+            min_heights,
+        });
+
+        let table_snap = self.snapshot();
+        let mut restarted = false;
+        'table: loop {
+            let table_at_top = self.at_flow_top();
+            let mut spans: Vec<ActiveSpan> = Vec::new();
+            let mut pushed = false;
+            let mut r = 0;
+            while r < rows {
+                if header_rows > 0 && r == header_rows && !pushed {
+                    self.table_stack.push(ctx.clone());
+                    pushed = true;
+                }
+                let row_snap = self.snapshot();
+                let spans_len = spans.len();
+                let row_at_top = self.at_flow_top();
+                let out = self.layout_row(&ctx, r, &mut spans)?;
+                let broke = out.end_page > out.start_page;
+
+                // Header rows (+ keepWithHeaderRows) stay together: restart the table on a new page.
+                if broke && r < group_end && !restarted && !table_at_top {
+                    if pushed {
+                        self.table_stack.pop();
+                    }
+                    self.restore(&table_snap);
+                    self.new_page()?;
+                    restarted = true;
+                    continue 'table;
+                }
+                // dontBreakRows: move the whole row to the next page (headers repeat there).
+                if broke && dont_break && !row_at_top && r >= header_rows {
+                    self.restore(&row_snap);
+                    spans.truncate(spans_len);
+                    self.new_page()?;
+                    continue;
+                }
+                self.draw_row(&ctx, r, &out, &mut spans)?;
+                r += 1;
+            }
+            if pushed {
+                self.table_stack.pop();
+            }
+            break;
+        }
+        self.cursor_y += ctx.hlw[rows];
+        Ok(())
+    }
+
+    fn layout_row(
+        &mut self,
+        ctx: &TableCtx<'a>,
+        r: usize,
+        spans: &mut Vec<ActiveSpan>,
+    ) -> Res<RowOut> {
+        let start_page = self.current_page;
+        let top = self.cursor_y;
+        let item_lens: Vec<usize> = self.pages[start_page..]
+            .iter()
+            .map(|p| p.items.len())
+            .collect();
+        let content_top = top + ctx.hlw[r] + ctx.pt[r];
+        let saved_left = self.area_left;
+        let saved_width = self.area_width;
+        let mut end = (start_page, content_top);
+
+        for &ai in &ctx.grid.row_anchors[r] {
+            let a = &ctx.grid.anchors[ai];
+            self.current_page = start_page;
+            self.cursor_y = content_top;
+            let left = ctx.col_x[a.col] + ctx.vlw[a.col] + ctx.pl[a.col];
+            let right = ctx.col_x[a.col + a.col_span] - ctx.pr[a.col + a.col_span - 1];
+            self.area_left = left;
+            self.area_width = (right - left).max(1.0);
+            self.layout_node(a.node, &ctx.style)?;
+            let cell_end = (self.current_page, self.cursor_y);
+            if a.row_span > 1 {
+                spans.push(ActiveSpan {
+                    anchor: ai,
+                    start_page,
+                    top,
+                    last_row: r + a.row_span - 1,
+                    content_end: cell_end,
+                    item_lens: item_lens.clone(),
+                });
+            } else if later(cell_end, end) {
+                end = cell_end;
+            }
+        }
+        self.area_left = saved_left;
+        self.area_width = saved_width;
+
+        if end.0 == start_page {
+            end.1 = end.1.max(content_top + ctx.min_heights[r]);
+        }
+        let mut bottom = (end.0, end.1 + ctx.pb[r]);
+        for s in spans.iter().filter(|s| s.last_row == r) {
+            let sb = (s.content_end.0, s.content_end.1 + ctx.pb[r]);
+            if later(sb, bottom) {
+                bottom = sb;
+            }
+        }
+        self.current_page = bottom.0;
+        self.cursor_y = bottom.1;
+        Ok(RowOut {
+            start_page,
+            top,
+            end_page: bottom.0,
+            bottom: bottom.1,
+            item_lens,
+        })
+    }
+
+    fn draw_row(
+        &mut self,
+        ctx: &TableCtx<'a>,
+        r: usize,
+        out: &RowOut,
+        spans: &mut Vec<ActiveSpan>,
+    ) -> Res<()> {
+        let bottom = (out.end_page, out.bottom);
+        for &ai in &ctx.grid.row_anchors[r] {
+            let a = &ctx.grid.anchors[ai];
+            if a.row_span == 1 {
+                self.draw_cell(ctx, a, (out.start_page, out.top), bottom, &out.item_lens)?;
+            }
+        }
+        let mut i = 0;
+        while i < spans.len() {
+            if spans[i].last_row == r {
+                let s = spans.remove(i);
+                let a = &ctx.grid.anchors[s.anchor];
+                self.draw_cell(ctx, a, (s.start_page, s.top), bottom, &s.item_lens)?;
+            } else {
+                i += 1;
+            }
+        }
+        Ok(())
+    }
+
+    /// Draws a cell's fill (inserted below its content) and borders, split per page.
+    fn draw_cell(
+        &mut self,
+        ctx: &TableCtx<'a>,
+        a: &Anchor<'a>,
+        top: (usize, f32),
+        bottom: (usize, f32),
+        item_lens: &[usize],
+    ) -> Res<()> {
+        let c_end = a.col + a.col_span;
+        let r_end = a.row + a.row_span;
+        let x0 = ctx.col_x[a.col];
+        let x1 = ctx.col_x[c_end];
+
+        let mut frags = Vec::new();
+        for p in top.0..=bottom.0.min(self.pages.len().saturating_sub(1)) {
+            let y0 = if p == top.0 {
+                top.1
+            } else {
+                self.pages[p].flow_top
+            };
+            let y1 = if p == bottom.0 {
+                bottom.1
+            } else {
+                self.page_bottom(p)
+            };
+            frags.push((p, y0, y1));
+        }
+
+        // Fill
+        let fill = match a.obj.and_then(|o| o.fill_color.as_deref()) {
+            Some(s) => Color::parse(s),
+            None => ctx.styler.fill_color(a.row, &ctx.node, a.col)?,
+        };
+        if let Some(color) = fill {
+            let opacity = match a.obj.and_then(|o| o.fill_opacity) {
+                Some(o) => o,
+                None => ctx.styler.fill_opacity(a.row, &ctx.node, a.col)?,
+            }
+            .clamp(0.0, 1.0);
+            for &(p, y0, y1) in &frags {
+                if y1 <= y0 {
+                    continue;
+                }
+                let idx = p
+                    .checked_sub(top.0)
+                    .and_then(|i| item_lens.get(i).copied())
+                    .unwrap_or(0)
+                    .min(self.pages[p].items.len());
+                self.pages[p].items.insert(
+                    idx,
+                    PageItem::Rect(PositionedRect {
+                        x: x0,
+                        y: y0,
+                        width: x1 - x0,
+                        height: y1 - y0,
+                        color,
+                        opacity,
+                    }),
+                );
+            }
+        }
+
+        // Borders: [left, top, right, bottom]
+        let default_border = ctx.styler.default_border();
+        let mut flags = a.obj.and_then(|o| o.border).unwrap_or([default_border; 4]);
+        // Shared edges are drawn once: by the cell above (its bottom) / to the left (its right),
+        // unless this row starts a page.
+        let row_starts_page = (top.1 - self.pages[top.0].flow_top).abs() < 0.5;
+        if a.row > 0
+            && !row_starts_page
+            && (a.col..c_end).all(|c| ctx.grid.side_drawn_by(a.row - 1, c, 3, default_border))
+        {
+            flags[1] = false;
+        }
+        if a.col > 0
+            && (a.row..r_end).all(|r| ctx.grid.side_drawn_by(r, a.col - 1, 2, default_border))
+        {
+            flags[0] = false;
+        }
+        let custom = a.obj.and_then(|o| o.border_color.as_ref());
+        let pick = |i: usize, default: Option<Color>| -> Option<Color> {
+            match custom.and_then(|b| b[i].as_deref()) {
+                Some(s) => Color::parse(s).or(default),
+                None => default,
+            }
+        };
+        let (wl, wt, wr, wb) = (
+            ctx.vlw[a.col],
+            ctx.hlw[a.row],
+            ctx.vlw[c_end],
+            ctx.hlw[r_end],
+        );
+        let cl = pick(0, ctx.v_colors[a.col]).filter(|_| flags[0] && wl > 0.0);
+        let ct = pick(1, ctx.h_colors[a.row]).filter(|_| flags[1] && wt > 0.0);
+        let cr = pick(2, ctx.v_colors[c_end]).filter(|_| flags[2] && wr > 0.0);
+        let cb = pick(3, ctx.h_colors[r_end]).filter(|_| flags[3] && wb > 0.0);
+
+        let n = frags.len();
+        for (i, &(p, y0, y1)) in frags.iter().enumerate() {
+            let last = i + 1 == n;
+            let v_bottom = if last { y1 + wb } else { y1 };
+            let items = &mut self.pages[p].items;
+            let mut line = |x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color| {
+                items.push(PageItem::Line(PositionedLine {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                }));
+            };
+            if let Some(c) = ct {
+                line(x0, y0 + wt / 2.0, x1 + wr, y0 + wt / 2.0, wt, c);
+            }
+            if let Some(c) = cb {
+                line(x0, y1 + wb / 2.0, x1 + wr, y1 + wb / 2.0, wb, c);
+            }
+            if let Some(c) = cl {
+                line(x0 + wl / 2.0, y0, x0 + wl / 2.0, v_bottom, wl, c);
+            }
+            if let Some(c) = cr {
+                line(x1 + wr / 2.0, y0, x1 + wr / 2.0, v_bottom, wr, c);
+            }
+        }
+        Ok(())
+    }
+
+    /// Re-lays out header rows of all active tables at the top of a freshly created page.
+    pub(super) fn repeat_table_headers(&mut self) -> Res<()> {
+        self.repeating_headers = true;
+        let saved = (self.area_left, self.area_width);
+        let stack = self.table_stack.clone();
+        let mut result = Ok(());
+        'outer: for ctx in &stack {
+            for r in 0..ctx.header_rows {
+                let mut spans = Vec::new();
+                let out = match self.layout_row(ctx, r, &mut spans) {
+                    Ok(o) => o,
+                    Err(e) => {
+                        result = Err(e);
+                        break 'outer;
+                    }
+                };
+                if let Err(e) = self.draw_row(ctx, r, &out, &mut spans) {
+                    result = Err(e);
+                    break 'outer;
+                }
+            }
+        }
+        self.area_left = saved.0;
+        self.area_width = saved.1;
+        let cp = self.current_page;
+        self.pages[cp].flow_top = self.cursor_y;
+        self.repeating_headers = false;
+        result
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn widths_auto_fit_and_stars_share_rest() {
+        let specs = [
+            ColSpec::Fixed(50.0),
+            ColSpec::Auto,
+            ColSpec::Star,
+            ColSpec::Star,
+        ];
+        let w = compute_widths(
+            &specs,
+            &[0.0, 10.0, 5.0, 5.0],
+            &[0.0, 40.0, 80.0, 80.0],
+            300.0,
+        );
+        assert_eq!(w[0], 50.0);
+        assert_eq!(w[1], 40.0);
+        assert!((w[2] - 105.0).abs() < 1e-3 && (w[3] - 105.0).abs() < 1e-3);
+    }
+
+    #[test]
+    fn widths_auto_shrink_proportionally() {
+        let specs = [ColSpec::Auto, ColSpec::Auto];
+        let w = compute_widths(&specs, &[10.0, 10.0], &[110.0, 60.0], 100.0);
+        // extra = 80 over spread 150
+        assert!((w[0] - (10.0 + 100.0 * 80.0 / 150.0)).abs() < 1e-3);
+        assert!((w[0] + w[1] - 100.0).abs() < 1e-3);
+    }
+}

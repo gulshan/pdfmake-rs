@@ -69,6 +69,8 @@ pub struct DocumentDefinition {
     #[serde(default)]
     pub background: Option<DynamicContent>,
     #[serde(default)]
+    pub page_break_before: Option<CallbackRef>,
+    #[serde(default)]
     pub user_password: Option<String>,
     #[serde(default)]
     pub owner_password: Option<String>,
@@ -136,6 +138,10 @@ pub struct ContentObject {
     #[serde(default)]
     pub ol: Option<Vec<ContentNode>>,
     #[serde(default)]
+    pub table: Option<TableDefinition>,
+    #[serde(default)]
+    pub layout: Option<TableLayoutSpec>,
+    #[serde(default)]
     pub image: Option<String>,
     #[serde(default)]
     pub svg: Option<String>,
@@ -165,6 +171,8 @@ pub struct ContentObject {
     pub unbreakable: Option<bool>,
     #[serde(default)]
     pub id: Option<String>,
+    #[serde(default)]
+    pub headline_level: Option<u32>,
 
     // Inline style overrides
     #[serde(default)]
@@ -193,6 +201,106 @@ pub struct ContentObject {
     pub leading_indent: Option<f32>,
     #[serde(default)]
     pub preserve_leading_spaces: Option<bool>,
+
+    // Table cell properties
+    #[serde(default)]
+    pub col_span: Option<usize>,
+    #[serde(default)]
+    pub row_span: Option<usize>,
+    #[serde(default)]
+    pub fill_color: Option<String>,
+    #[serde(default)]
+    pub fill_opacity: Option<f32>,
+    #[serde(default)]
+    pub border: Option<[bool; 4]>,
+    #[serde(default)]
+    pub border_color: Option<[Option<String>; 4]>,
+}
+
+/// Table definition (`table` property on `ContentObject`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TableDefinition {
+    #[serde(default)]
+    pub body: Vec<Vec<ContentNode>>,
+    #[serde(default)]
+    pub widths: Option<TableWidths>,
+    #[serde(default)]
+    pub heights: Option<TableHeights>,
+    #[serde(default)]
+    pub header_rows: Option<usize>,
+    #[serde(default)]
+    pub dont_break_rows: Option<bool>,
+    #[serde(default)]
+    pub keep_with_header_rows: Option<usize>,
+}
+
+/// Table column widths: one spec per column, or a single spec applied to every column.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TableWidths {
+    PerColumn(Vec<Dimension>),
+    All(Dimension),
+}
+
+/// Table row height specification.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TableHeights {
+    Uniform(f32),
+    PerRow(Vec<f32>),
+    Callback(CallbackRef),
+}
+
+/// Table layout reference: either a named preset/registered layout or an inline custom layout.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum TableLayoutSpec {
+    Name(String),
+    Inline(Box<InlineTableLayout>),
+}
+
+/// Value in an inline table layout: static value or JS callback reference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LayoutNumber {
+    Static(f32),
+    Callback(CallbackRef),
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum LayoutColor {
+    Callback(CallbackRef),
+    Static(Option<String>),
+}
+
+/// Inline/custom table layout definition (can contain static values or `{ __cbId }` callbacks).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InlineTableLayout {
+    #[serde(default)]
+    pub h_line_width: Option<LayoutNumber>,
+    #[serde(default)]
+    pub v_line_width: Option<LayoutNumber>,
+    #[serde(default)]
+    pub h_line_color: Option<LayoutColor>,
+    #[serde(default)]
+    pub v_line_color: Option<LayoutColor>,
+    #[serde(default)]
+    pub padding_left: Option<LayoutNumber>,
+    #[serde(default)]
+    pub padding_right: Option<LayoutNumber>,
+    #[serde(default)]
+    pub padding_top: Option<LayoutNumber>,
+    #[serde(default)]
+    pub padding_bottom: Option<LayoutNumber>,
+    #[serde(default)]
+    pub fill_color: Option<LayoutColor>,
+    #[serde(default)]
+    pub fill_opacity: Option<LayoutNumber>,
+    #[serde(default)]
+    pub default_border: Option<bool>,
 }
 
 /// Dimension value (`number`, `"*"`, `"auto"`, or percentage).
@@ -337,10 +445,7 @@ impl PageSize {
 #[serde(untagged)]
 pub enum PageSizeSpec {
     Name(String),
-    Custom {
-        width: f32,
-        height: Option<f32>,
-    },
+    Custom { width: f32, height: Option<f32> },
 }
 
 impl PageSizeSpec {

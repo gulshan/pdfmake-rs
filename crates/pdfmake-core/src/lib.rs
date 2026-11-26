@@ -13,14 +13,19 @@ use base64::Engine;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-pub use callbacks::{CallbackResolver, NoopCallbackResolver, PageBreakContext, TableNodeInfo};
-pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontStyle};
-pub use model::{
-    Alignment, CallbackId, Color, ContentInput, ContentNode, ContentObject, DocumentDefinition,
-    DocumentInfo, DynamicContent, PageBreak, PageMargins, PageOrientation, PageSize, Section,
-    Style, UnbreakableOverflowPolicy,
+pub use callbacks::{
+    CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
+    TableNodeInfo,
 };
-pub use table_layouts::{builtin_table_layouts, TableLayout};
+pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontStyle};
+pub use layout::{LayoutOptions, LayoutResult, PageItem};
+pub use model::{
+    Alignment, CallbackId, CallbackRef, Color, ContentInput, ContentNode, ContentObject, Dimension,
+    DocumentDefinition, DocumentInfo, DynamicContent, InlineTableLayout, LayoutColor, LayoutNumber,
+    PageBreak, PageMargins, PageOrientation, PageSize, Section, Style, TableDefinition,
+    TableHeights, TableLayoutSpec, TableWidths, UnbreakableOverflowPolicy,
+};
+pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};
 pub use vfs::VirtualFileSystem;
 
 /// Errors returned by `pdfmake-core`.
@@ -44,8 +49,12 @@ pub enum PdfMakeError {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreatePdfOptions {
+    /// Adds a `/OpenAction` that opens the print dialog (pdfmake `print()`).
     #[serde(default)]
     pub open_action_as_print: bool,
+    /// Per-call named table layouts (JS `tableLayouts`); looked up before registered layouts.
+    #[serde(default)]
+    pub table_layouts: HashMap<String, InlineTableLayout>,
 }
 
 /// Generated PDF output artifact.
@@ -165,14 +174,24 @@ impl PdfMake {
     pub fn create_pdf(
         &self,
         doc_def: &DocumentDefinition,
-        _options: &CreatePdfOptions,
+        options: &CreatePdfOptions,
         callbacks: &dyn CallbackResolver,
     ) -> Result<OutputDocument, PdfMakeError> {
-        callbacks.on_progress(0.0);
-        let laid_out = layout::layout_document(doc_def, &self.fonts, &self.vfs)?;
+        let layout_opts = LayoutOptions {
+            table_layouts: Some(&self.table_layouts),
+            custom_table_layouts: Some(&options.table_layouts),
+            callbacks,
+        };
+        let laid_out = layout::layout_document_with(doc_def, &self.fonts, &self.vfs, &layout_opts)?;
         let page_count = laid_out.pages.len();
-        let bytes = render::render_pdf(doc_def, &laid_out, &self.fonts, &self.vfs)?;
-        callbacks.on_progress(1.0);
+        let bytes = render::render_pdf(
+            doc_def,
+            &laid_out,
+            &self.fonts,
+            &self.vfs,
+            options,
+            callbacks,
+        )?;
         Ok(OutputDocument { bytes, page_count })
     }
 }

@@ -45,11 +45,7 @@ fn columns_and_lists_layout() {
     let pdfmake = PdfMake::new();
     let laid_out = layout_document(&doc, pdfmake.fonts(), pdfmake.vfs()).unwrap();
     assert_eq!(laid_out.pages.len(), 1);
-    let texts: Vec<&str> = laid_out.pages[0]
-        .spans
-        .iter()
-        .map(|s| s.text.as_str())
-        .collect();
+    let texts: Vec<&str> = laid_out.pages[0].spans().map(|s| s.text.as_str()).collect();
     assert!(texts.contains(&"Fixed column"));
     assert!(texts.contains(&"Auto"));
     assert!(texts.contains(&"*"));
@@ -101,7 +97,11 @@ fn unbreakable_block_moves_to_next_page_and_errors_on_overflow() {
         unbreakable_overflow: Some(UnbreakableOverflowPolicy::Error),
         ..Default::default()
     };
-    let res = pdfmake.create_pdf(&err_doc, &CreatePdfOptions::default(), &NoopCallbackResolver);
+    let res = pdfmake.create_pdf(
+        &err_doc,
+        &CreatePdfOptions::default(),
+        &NoopCallbackResolver,
+    );
     assert!(res.is_err());
 }
 

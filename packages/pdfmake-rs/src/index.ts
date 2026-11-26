@@ -5,14 +5,16 @@ import type {
   PdfMakeBrowser,
   TDocumentDefinitions,
   TFontDictionary,
+  TVirtualFileSystem,
   UrlAccessPolicy,
   WasmSource,
-} from "./types.js";
+} from "./types/index.js";
 import { OutputDocumentBrowser, type WasmPdfMakeHandle } from "./OutputDocumentBrowser.js";
 import { UrlResolver } from "./urlResolver.js";
 import { collectResourceUrls, prefetchResources } from "./resources.js";
+import { decodeVirtualFile } from "./vfs.js";
 
-export type * from "./types.js";
+export type * from "./types/index.js";
 export { OutputDocumentBrowser } from "./OutputDocumentBrowser.js";
 
 interface WasmModule {
@@ -25,15 +27,6 @@ interface WasmModule {
     setFonts(fonts: unknown): void;
     clearFonts(): void;
   };
-}
-
-function decodeBase64ToUint8Array(base64: string): Uint8Array {
-  const binary = atob(base64);
-  const bytes = new Uint8Array(binary.length);
-  for (let i = 0; i < binary.length; i++) {
-    bytes[i] = binary.charCodeAt(i);
-  }
-  return bytes;
 }
 
 class PdfMakeFacade implements PdfMakeBrowser {
@@ -131,9 +124,9 @@ class PdfMakeFacade implements PdfMakeBrowser {
     }
   }
 
-  addVirtualFileSystem(vfs: Record<string, string | Uint8Array>): void {
+  addVirtualFileSystem(vfs: TVirtualFileSystem): void {
     for (const [name, value] of Object.entries(vfs)) {
-      const bytes = typeof value === "string" ? decodeBase64ToUint8Array(value) : value;
+      const bytes = decodeVirtualFile(value);
       if (this.wasmInstancePromise) {
         void this.getWasm().then((w) => w.addVfsFile(name, bytes));
       } else {

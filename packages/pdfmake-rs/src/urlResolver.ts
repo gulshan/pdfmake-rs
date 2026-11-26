@@ -1,4 +1,4 @@
-import type { UrlAccessPolicy } from "./types.js";
+import type { UrlAccessPolicy } from "./types/index.js";
 
 export type ProtocolHandler = (url: string, headers?: Record<string, string>) => Promise<Uint8Array>;
 

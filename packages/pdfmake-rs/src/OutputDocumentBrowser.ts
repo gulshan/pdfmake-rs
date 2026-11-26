@@ -2,7 +2,7 @@ import type {
   CustomTableLayout,
   OutputDocumentBrowser as IOutputDocumentBrowser,
   PdfCreateOptions,
-} from "./types.js";
+} from "./types/index.js";
 import { extractCallbacks } from "./callbackMap.js";
 
 export interface WasmOutputHandle {

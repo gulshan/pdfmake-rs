@@ -59,6 +59,11 @@ function tableNodeShim(node: TableNodePayload): unknown {
   };
 }
 
+/** Adds pdfmake's `stack` flag to a node from the layout engine. */
+function withStackFlag(node: LayoutNodeInfo): LayoutNodeInfo & { stack: boolean } {
+  return { ...node, stack: node.nodeType === "stack" };
+}
+
 /**
  * Calls `pageBreakBefore` compatibly with both signatures:
  * - pdfmake 0.2: `(currentNode, followingNodesOnPage, nodesOnNextPage, previousNodesOnPage)`
@@ -71,15 +76,15 @@ function callPageBreakBefore(fn: AnyFn, index: number, nodes: LayoutNodeInfo[]):
   }
   const page = current.pageNumbers[0];
   const after = nodes.slice(index + 1);
-  const following = after.filter((n) => n.pageNumbers.includes(page));
-  const nextPage = () => after.filter((n) => n.pageNumbers.includes(page + 1));
-  const previous = () => nodes.slice(0, index).filter((n) => n.pageNumbers.includes(page));
+  const following = after.filter((n) => n.pageNumbers.includes(page)).map(withStackFlag);
+  const nextPage = () => after.filter((n) => n.pageNumbers.includes(page + 1)).map(withStackFlag);
+  const previous = () => nodes.slice(0, index).filter((n) => n.pageNumbers.includes(page)).map(withStackFlag);
   const queries = Object.assign(following, {
     getFollowingNodesOnPage: () => following,
     getNodesOnNextPage: nextPage,
     getPreviousNodesOnPage: previous,
   });
-  return fn(current, queries, nextPage(), previous());
+  return fn(withStackFlag(current), queries, nextPage(), previous());
 }
 
 /**

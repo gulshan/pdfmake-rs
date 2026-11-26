@@ -186,11 +186,10 @@ importers:
   .: {}
 
   packages/pdfmake-rs:
-    dependencies:
-      '@types/pdfmake':
-        specifier: ^0.3.0
-        version: 0.3.5
     devDependencies:
+      '@types/pdfmake':
+        specifier: ^0.3.5
+        version: 0.3.5
       binaryen:
         specifier: 132.0.0
         version: 132.0.0

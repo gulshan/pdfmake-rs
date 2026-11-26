@@ -1,22 +1,16 @@
-import type {
-  TDocumentDefinitions,
-  TFontDictionary,
-  CustomTableLayout,
-} from "pdfmake/interfaces";
+import type { CustomTableLayout } from "./document.js";
+import type { TFontContainer, TFontDictionary, TVirtualFileSystem } from "./fonts.js";
 
-export type { TDocumentDefinitions, TFontDictionary, CustomTableLayout };
+export type * from "./document.js";
+export type * from "./fonts.js";
+
+/** @deprecated Use `TFontContainer`. */
+export type FontContainer = TFontContainer;
 
 export interface PdfCreateOptions {
   tableLayouts?: Record<string, CustomTableLayout>;
-  fonts?: TFontDictionary;
-  vfs?: Record<string, string | Uint8Array>;
   progressCallback?: (progress: number) => void;
   openActionAsPrint?: boolean;
-}
-
-export interface FontContainer {
-  vfs?: Record<string, string | Uint8Array>;
-  fonts?: TFontDictionary;
 }
 
 export type UrlAccessPolicy = (url: string) => boolean | Promise<boolean>;
@@ -37,12 +31,9 @@ export type WasmSource = BufferSource | WebAssembly.Module | URL | string | Resp
 export interface PdfMakeBrowser {
   /** pdfmake-rs extension: initialize the WebAssembly module, optionally from explicit bytes. */
   initWasm(source?: WasmSource): Promise<void>;
-  createPdf(
-    docDefinition: TDocumentDefinitions,
-    options?: PdfCreateOptions
-  ): OutputDocumentBrowser;
-  addFontContainer(fontContainer: FontContainer): void;
-  addVirtualFileSystem(vfs: Record<string, string | Uint8Array>): void;
+  createPdf(docDefinition: import("./document.js").TDocumentDefinitions, options?: PdfCreateOptions): OutputDocumentBrowser;
+  addFontContainer(fontContainer: TFontContainer): void;
+  addVirtualFileSystem(vfs: TVirtualFileSystem): void;
   addFonts(fonts: TFontDictionary): void;
   setFonts(fonts: TFontDictionary): void;
   clearFonts(): void;

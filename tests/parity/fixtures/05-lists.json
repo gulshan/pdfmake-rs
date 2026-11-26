@@ -1,0 +1,10 @@
+{
+  "content": [
+    { "ul": ["First bullet", "Second bullet that is long enough to wrap onto another line inside the list item body area.", "Third"] },
+    { "ol": ["One", "Two", "Three"] },
+    { "ol": ["Alpha", "Beta"], "type": "lower-alpha" },
+    { "ol": ["Roman one", "Roman two", "Roman three", "Roman four"], "type": "upper-roman", "start": 3 },
+    { "ul": ["Square", "Bullets"], "type": "square" },
+    { "ol": ["Reversed a", "Reversed b", "Reversed c"], "reversed": true }
+  ]
+}

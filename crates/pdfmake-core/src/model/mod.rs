@@ -1,6 +1,39 @@
 use std::collections::HashMap;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
+
+/// Distinguishes an absent property (`None`) from an explicit `null` (`Some(None)`).
+fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
+where
+    D: Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    Option::<T>::deserialize(d).map(Some)
+}
+
+/// The `"inherit"` keyword used by `section` nodes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum InheritKeyword {
+    #[serde(rename = "inherit")]
+    Inherit,
+}
+
+/// A section property that is either `"inherit"` or a concrete value.
+#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Inheritable<T> {
+    Inherit(InheritKeyword),
+    Value(T),
+}
+
+impl<T: Copy> Inheritable<T> {
+    pub fn value(&self) -> Option<T> {
+        match self {
+            Self::Inherit(_) => None,
+            Self::Value(v) => Some(*v),
+        }
+    }
+}
 
 /// Opaque identifier for a registered JS or Rust callback.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -22,34 +55,15 @@ pub enum UnbreakableOverflowPolicy {
     Error,
 }
 
-/// A document section with optional per-section page geometry and headers/footers.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Section {
-    #[serde(default)]
-    pub content: ContentInput,
-    #[serde(default)]
-    pub page_size: Option<PageSizeSpec>,
-    #[serde(default)]
-    pub page_orientation: Option<PageOrientation>,
-    #[serde(default)]
-    pub page_margins: Option<PageMarginsSpec>,
-    #[serde(default)]
-    pub header: Option<DynamicContent>,
-    #[serde(default)]
-    pub footer: Option<DynamicContent>,
-    #[serde(default)]
-    pub background: Option<DynamicContent>,
-}
-
 /// Top-level `pdfmake` document definition.
+///
+/// Sections use pdfmake 0.3 syntax: root-level `{ section: [...], pageSize, pageOrientation,
+/// pageMargins, header, footer, background }` content nodes.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DocumentDefinition {
     #[serde(default)]
     pub content: ContentInput,
-    #[serde(default)]
-    pub sections: Option<Vec<Section>>,
     #[serde(default)]
     pub styles: Option<HashMap<String, Style>>,
     #[serde(default)]
@@ -89,8 +103,10 @@ pub struct DocumentDefinition {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ContentInput {
-    Single(Box<ContentNode>),
+    // `List` must come first: an array would otherwise match `Single(ContentNode::Array)`
+    // and hide root-level nodes such as `section`.
     List(Vec<ContentNode>),
+    Single(Box<ContentNode>),
 }
 
 impl Default for ContentInput {
@@ -158,6 +174,15 @@ pub struct ContentObject {
     /// Image/SVG: scale to cover the box and clip.
     #[serde(default)]
     pub cover: Option<ImageCover>,
+    /// Image/SVG size constraints (aspect ratio is kept).
+    #[serde(default)]
+    pub max_width: Option<f32>,
+    #[serde(default)]
+    pub max_height: Option<f32>,
+    #[serde(default)]
+    pub min_width: Option<f32>,
+    #[serde(default)]
+    pub min_height: Option<f32>,
     #[serde(default)]
     pub column_gap: Option<f32>,
     #[serde(default, rename = "type")]
@@ -168,10 +193,43 @@ pub struct ContentObject {
     pub start: Option<i32>,
     #[serde(default)]
     pub reversed: Option<bool>,
+    /// Ordered list separator: `"."` (default), or `[prefix, suffix]` e.g. `["(", ")"]`.
+    #[serde(default)]
+    pub separator: Option<ListSeparator>,
+    /// List item: overrides the list's marker type (`listType`).
+    #[serde(default, rename = "listType")]
+    pub item_list_type: Option<String>,
+    /// Ordered list item: explicit counter value.
+    #[serde(default)]
+    pub counter: Option<i32>,
     #[serde(default)]
     pub page_break: Option<PageBreak>,
+    /// With `pageBreak`: orientation of the following pages. On `section`: page orientation.
     #[serde(default)]
-    pub page_orientation: Option<PageOrientation>,
+    pub page_orientation: Option<Inheritable<PageOrientation>>,
+
+    // Root-level `section` node (pdfmake 0.3)
+    #[serde(default)]
+    pub section: Option<Box<ContentNode>>,
+    /// Section page size (`"inherit"` keeps the current page size).
+    #[serde(default)]
+    pub page_size: Option<PageSizeSpec>,
+    #[serde(default)]
+    pub page_margins: Option<Inheritable<PageMarginsSpec>>,
+    /// Section header: absent = document header, `null` = none, `"inherit"` = previous section's.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub header: Option<Option<DynamicContent>>,
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub footer: Option<Option<DynamicContent>>,
+
     #[serde(default)]
     pub style: Option<StyleRef>,
     #[serde(default)]
@@ -194,8 +252,13 @@ pub struct ContentObject {
     pub italics: Option<bool>,
     #[serde(default)]
     pub color: Option<String>,
-    #[serde(default)]
-    pub background: Option<String>,
+    /// Text background color, or (on a `section`) the section background content.
+    #[serde(
+        default,
+        deserialize_with = "double_option",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub background: Option<Option<DynamicContent>>,
     #[serde(default)]
     pub alignment: Option<Alignment>,
     #[serde(default)]
@@ -224,6 +287,14 @@ pub struct ContentObject {
     pub border: Option<[bool; 4]>,
     #[serde(default)]
     pub border_color: Option<[Option<String>; 4]>,
+}
+
+/// Ordered list separator.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ListSeparator {
+    Suffix(String),
+    Wrap(Vec<Option<String>>),
 }
 
 /// Entry of the document-level `images` dictionary.
@@ -260,6 +331,26 @@ pub struct ImageCover {
     /// `left`, `center` (default) or `right`.
     #[serde(default)]
     pub align: Option<String>,
+}
+
+impl DynamicContent {
+    /// The plain string of a static single-string value (e.g. `"inherit"` or a color).
+    pub fn as_str(&self) -> Option<&str> {
+        match self {
+            Self::Static(ContentInput::Single(node)) => match node.as_ref() {
+                ContentNode::Text(s) => Some(s),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+impl ContentObject {
+    /// Text background color (`background: "<color>"` on text nodes).
+    pub fn background_color(&self) -> Option<&str> {
+        self.background.as_ref()?.as_ref()?.as_str()
+    }
 }
 
 /// Table definition (`table` property on `ContentObject`).

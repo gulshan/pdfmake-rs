@@ -1,0 +1,18 @@
+{
+  "defaultStyle": { "fontSize": 11 },
+  "styles": {
+    "header": { "fontSize": 18, "bold": true, "margin": [0, 0, 0, 10] },
+    "sub": { "fontSize": 14, "italics": true, "margin": [0, 10, 0, 5] },
+    "quote": { "italics": true, "color": "#555555", "margin": [20, 5, 20, 5] }
+  },
+  "content": [
+    { "text": "Styled header", "style": "header" },
+    "Paragraph after the header with the default 11pt font size inherited from defaultStyle.",
+    { "text": "Subheader", "style": "sub" },
+    { "text": "A quoted passage with left and right margins applied through a named style, long enough to wrap.", "style": "quote" },
+    { "text": "Line height 1.5 paragraph that is long enough to wrap onto a second line so that the leading is visible in the output.", "lineHeight": 1.5 },
+    { "text": "Underlined", "decoration": "underline" },
+    { "text": "Margin as single number", "margin": 15 },
+    { "text": "Mixed styles", "style": ["header", "quote"] }
+  ]
+}

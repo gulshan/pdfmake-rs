@@ -238,14 +238,14 @@ impl Grid<'_> {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum ColSpec {
+pub(super) enum ColSpec {
     Fixed(f32),
     Percent(f32),
     Auto,
     Star,
 }
 
-fn parse_dimension(d: Option<&Dimension>) -> ColSpec {
+pub(super) fn parse_dimension(d: Option<&Dimension>) -> ColSpec {
     match d {
         Some(Dimension::Fixed(w)) => ColSpec::Fixed(*w),
         Some(Dimension::Keyword(k)) => {
@@ -270,8 +270,13 @@ fn column_spec(table: &TableDefinition, col: usize) -> ColSpec {
     }
 }
 
-/// pdfmake's `ColumnCalculator.buildColumnWidths`.
-fn compute_widths(specs: &[ColSpec], mins: &[f32], maxs: &[f32], avail: f32) -> Vec<f32> {
+/// pdfmake's `ColumnCalculator.buildColumnWidths` (shared by tables and columns).
+pub(super) fn compute_widths(
+    specs: &[ColSpec],
+    mins: &[f32],
+    maxs: &[f32],
+    avail: f32,
+) -> Vec<f32> {
     let n = specs.len();
     let mut w = vec![0.0f32; n];
     let mut remaining = avail;
@@ -297,7 +302,8 @@ fn compute_widths(specs: &[ColSpec], mins: &[f32], maxs: &[f32], avail: f32) -> 
     let auto_min: f32 = autos.iter().map(|&i| mins[i]).sum();
     let auto_max: f32 = autos.iter().map(|&i| maxs[i]).sum();
     let min_w = auto_min + star_max_min * stars.len() as f32;
-    let max_w = auto_max + star_max_min * stars.len() as f32;
+    let star_max_max = stars.iter().map(|&i| maxs[i]).fold(0.0f32, f32::max);
+    let max_w = auto_max + star_max_max * stars.len() as f32;
 
     if min_w >= remaining {
         for &i in &autos {
@@ -367,6 +373,8 @@ struct ActiveSpan {
     start_page: usize,
     top: f32,
     last_row: usize,
+    /// Horizontal line index drawn above the span (see RowOut::top_line).
+    top_line: usize,
     content_end: (usize, f32),
     item_lens: Vec<usize>,
 }
@@ -376,6 +384,9 @@ struct RowOut {
     top: f32,
     end_page: usize,
     bottom: f32,
+    /// Horizontal line index above the row: the row index, or `headerRows` for the first
+    /// row after repeated header rows (pdfmake draws the header's bottom line there).
+    top_line: usize,
     /// Item counts of pages `start_page..` before the row (fill insertion points).
     item_lens: Vec<usize>,
 }
@@ -580,6 +591,7 @@ impl<'a> LayoutEngine<'a> {
         let mut restarted = false;
         'table: loop {
             let table_at_top = self.at_flow_top();
+            let table_page = self.current_page;
             let mut spans: Vec<ActiveSpan> = Vec::new();
             let mut pushed = false;
             let mut r = 0;
@@ -588,10 +600,27 @@ impl<'a> LayoutEngine<'a> {
                     self.table_stack.push(ctx.clone());
                     pushed = true;
                 }
+                // A row whose first line does not fit starts on the next page together with
+                // its top line and padding (pdfmake never splits a row before its first line).
+                if !self.at_flow_top() {
+                    let first_line = self.measure_run("M", &ctx.style)?.1;
+                    let min_h =
+                        ctx.hlw[r] + ctx.pt[r] + first_line.max(ctx.min_heights[r]) + ctx.pb[r];
+                    if self.cursor_y + min_h > self.max_y() {
+                        self.new_page()?;
+                    }
+                }
                 let row_snap = self.snapshot();
                 let spans_len = spans.len();
                 let row_at_top = self.at_flow_top();
-                let out = self.layout_row(&ctx, r, &mut spans)?;
+                let after_repeated_header =
+                    pushed && r >= header_rows && row_at_top && self.current_page > table_page;
+                let top_line = if after_repeated_header {
+                    header_rows
+                } else {
+                    r
+                };
+                let out = self.layout_row(&ctx, r, top_line, &mut spans)?;
                 let broke = out.end_page > out.start_page;
 
                 // Header rows (+ keepWithHeaderRows) stay together: restart the table on a new page.
@@ -627,6 +656,7 @@ impl<'a> LayoutEngine<'a> {
         &mut self,
         ctx: &TableCtx<'a>,
         r: usize,
+        top_line: usize,
         spans: &mut Vec<ActiveSpan>,
     ) -> Res<RowOut> {
         let start_page = self.current_page;
@@ -635,7 +665,7 @@ impl<'a> LayoutEngine<'a> {
             .iter()
             .map(|p| p.items.len())
             .collect();
-        let content_top = top + ctx.hlw[r] + ctx.pt[r];
+        let content_top = top + ctx.hlw[top_line] + ctx.pt[r];
         let saved_left = self.area_left;
         let saved_width = self.area_width;
         let mut end = (start_page, content_top);
@@ -656,6 +686,7 @@ impl<'a> LayoutEngine<'a> {
                     start_page,
                     top,
                     last_row: r + a.row_span - 1,
+                    top_line,
                     content_end: cell_end,
                     item_lens: item_lens.clone(),
                 });
@@ -683,6 +714,7 @@ impl<'a> LayoutEngine<'a> {
             top,
             end_page: bottom.0,
             bottom: bottom.1,
+            top_line,
             item_lens,
         })
     }
@@ -698,7 +730,14 @@ impl<'a> LayoutEngine<'a> {
         for &ai in &ctx.grid.row_anchors[r] {
             let a = &ctx.grid.anchors[ai];
             if a.row_span == 1 {
-                self.draw_cell(ctx, a, (out.start_page, out.top), bottom, &out.item_lens)?;
+                self.draw_cell(
+                    ctx,
+                    a,
+                    (out.start_page, out.top),
+                    bottom,
+                    out.top_line,
+                    &out.item_lens,
+                )?;
             }
         }
         let mut i = 0;
@@ -706,7 +745,14 @@ impl<'a> LayoutEngine<'a> {
             if spans[i].last_row == r {
                 let s = spans.remove(i);
                 let a = &ctx.grid.anchors[s.anchor];
-                self.draw_cell(ctx, a, (s.start_page, s.top), bottom, &s.item_lens)?;
+                self.draw_cell(
+                    ctx,
+                    a,
+                    (s.start_page, s.top),
+                    bottom,
+                    s.top_line,
+                    &s.item_lens,
+                )?;
             } else {
                 i += 1;
             }
@@ -721,6 +767,7 @@ impl<'a> LayoutEngine<'a> {
         a: &Anchor<'a>,
         top: (usize, f32),
         bottom: (usize, f32),
+        top_line: usize,
         item_lens: &[usize],
     ) -> Res<()> {
         let c_end = a.col + a.col_span;
@@ -803,12 +850,12 @@ impl<'a> LayoutEngine<'a> {
         };
         let (wl, wt, wr, wb) = (
             ctx.vlw[a.col],
-            ctx.hlw[a.row],
+            ctx.hlw[top_line],
             ctx.vlw[c_end],
             ctx.hlw[r_end],
         );
         let cl = pick(0, ctx.v_colors[a.col]).filter(|_| flags[0] && wl > 0.0);
-        let ct = pick(1, ctx.h_colors[a.row]).filter(|_| flags[1] && wt > 0.0);
+        let ct = pick(1, ctx.h_colors[top_line]).filter(|_| flags[1] && wt > 0.0);
         let cr = pick(2, ctx.v_colors[c_end]).filter(|_| flags[2] && wr > 0.0);
         let cb = pick(3, ctx.h_colors[r_end]).filter(|_| flags[3] && wb > 0.0);
 
@@ -852,7 +899,7 @@ impl<'a> LayoutEngine<'a> {
         'outer: for ctx in &stack {
             for r in 0..ctx.header_rows {
                 let mut spans = Vec::new();
-                let out = match self.layout_row(ctx, r, &mut spans) {
+                let out = match self.layout_row(ctx, r, r, &mut spans) {
                     Ok(o) => o,
                     Err(e) => {
                         result = Err(e);

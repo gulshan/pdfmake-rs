@@ -1,4 +1,4 @@
-use rustybuzz::{Face as BuzzFace, UnicodeBuffer};
+use rustybuzz::{Direction, Face as BuzzFace, UnicodeBuffer};
 use unicode_bidi::BidiInfo;
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
@@ -11,8 +11,22 @@ pub struct ShapedGlyph {
     pub x_advance: f32,
     pub x_offset: f32,
     pub y_offset: f32,
-    /// Representative Unicode scalar for `ToUnicode` CMap.
+    /// First Unicode scalar of the glyph's cluster (for the `ToUnicode` CMap).
     pub ch: char,
+    /// Full cluster text when it is longer than `ch` (ligatures such as `fi`), set on the
+    /// first glyph of the cluster only.
+    pub cluster_text: Option<Box<str>>,
+}
+
+impl ShapedGlyph {
+    /// Text this glyph stands for in `ToUnicode` (`None` for trailing glyphs of a cluster).
+    pub fn unicode(&self) -> Option<std::borrow::Cow<'_, str>> {
+        match &self.cluster_text {
+            Some(t) if t.is_empty() => None,
+            Some(t) => Some(std::borrow::Cow::Borrowed(t)),
+            None => Some(std::borrow::Cow::Owned(self.ch.to_string())),
+        }
+    }
 }
 
 /// Result of shaping a single text run.
@@ -65,6 +79,7 @@ pub fn shape_text(
         shape_segment(
             &face,
             text,
+            None,
             scale,
             character_spacing,
             &mut glyphs,
@@ -76,36 +91,20 @@ pub fn shape_text(
             let line = para.range.clone();
             let (levels, runs) = bidi.visual_runs(para, line);
             for run_range in runs {
-                let slice = &text[run_range.clone()];
-                let level = levels[run_range.start];
-                let mut buf = UnicodeBuffer::new();
-                buf.push_str(slice);
-                if level.is_rtl() {
-                    buf.set_direction(rustybuzz::Direction::RightToLeft);
+                let dir = if levels[run_range.start].is_rtl() {
+                    Direction::RightToLeft
                 } else {
-                    buf.set_direction(rustybuzz::Direction::LeftToRight);
-                }
-                let output = rustybuzz::shape(&face, &[], buf);
-                let infos = output.glyph_infos();
-                let positions = output.glyph_positions();
-                let chars: Vec<(usize, char)> = slice.char_indices().collect();
-
-                for (info, pos) in infos.iter().zip(positions.iter()) {
-                    let ch = chars
-                        .iter()
-                        .find(|(byte_idx, _)| *byte_idx == info.cluster as usize)
-                        .map(|(_, c)| *c)
-                        .unwrap_or(' ');
-                    let x_adv = pos.x_advance as f32 * scale + character_spacing;
-                    glyphs.push(ShapedGlyph {
-                        gid: info.glyph_id as u16,
-                        x_advance: x_adv,
-                        x_offset: pos.x_offset as f32 * scale,
-                        y_offset: pos.y_offset as f32 * scale,
-                        ch,
-                    });
-                    total_width += x_adv;
-                }
+                    Direction::LeftToRight
+                };
+                shape_segment(
+                    &face,
+                    &text[run_range],
+                    Some(dir),
+                    scale,
+                    character_spacing,
+                    &mut glyphs,
+                    &mut total_width,
+                );
             }
         }
     }
@@ -120,6 +119,7 @@ pub fn shape_text(
 fn shape_segment(
     face: &BuzzFace<'_>,
     text: &str,
+    direction: Option<Direction>,
     scale: f32,
     character_spacing: f32,
     out_glyphs: &mut Vec<ShapedGlyph>,
@@ -127,17 +127,35 @@ fn shape_segment(
 ) {
     let mut buf = UnicodeBuffer::new();
     buf.push_str(text);
+    if let Some(d) = direction {
+        buf.set_direction(d);
+    }
     let output = rustybuzz::shape(face, &[], buf);
     let infos = output.glyph_infos();
     let positions = output.glyph_positions();
-    let chars: Vec<(usize, char)> = text.char_indices().collect();
 
+    // Cluster boundaries (byte offsets) to recover each cluster's text.
+    let mut starts: Vec<usize> = infos.iter().map(|i| i.cluster as usize).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    let cluster_end = |c: usize| match starts.binary_search(&c) {
+        Ok(i) => starts.get(i + 1).copied().unwrap_or(text.len()),
+        Err(_) => text.len(),
+    };
+
+    let mut prev_cluster = usize::MAX;
     for (info, pos) in infos.iter().zip(positions.iter()) {
-        let ch = chars
-            .iter()
-            .find(|(byte_idx, _)| *byte_idx == info.cluster as usize)
-            .map(|(_, c)| *c)
-            .unwrap_or(' ');
+        let c = (info.cluster as usize).min(text.len());
+        let cluster = text.get(c..cluster_end(c)).unwrap_or("");
+        let ch = cluster.chars().next().unwrap_or(' ');
+        let cluster_text = if c == prev_cluster {
+            Some(Box::<str>::default())
+        } else if cluster.chars().nth(1).is_some() {
+            Some(cluster.into())
+        } else {
+            None
+        };
+        prev_cluster = c;
         let x_adv = pos.x_advance as f32 * scale + character_spacing;
         out_glyphs.push(ShapedGlyph {
             gid: info.glyph_id as u16,
@@ -145,11 +163,11 @@ fn shape_segment(
             x_offset: pos.x_offset as f32 * scale,
             y_offset: pos.y_offset as f32 * scale,
             ch,
+            cluster_text,
         });
         *total_width += x_adv;
     }
 }
-
 /// Splits `text` into wrapped lines using UAX #14 (`unicode-linebreak`) break opportunities.
 pub fn wrap_text_uax14<F>(
     text: &str,

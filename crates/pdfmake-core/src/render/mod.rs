@@ -36,10 +36,12 @@ struct FontKey {
 struct EmbeddedFont {
     bytes: Vec<u8>,
     metrics: FontMetrics,
-    /// Original glyph id -> representative character.
-    used_gids: BTreeMap<u16, char>,
+    /// Original glyph id -> text it represents (empty: no ToUnicode entry).
+    used_gids: BTreeMap<u16, String>,
     /// Old -> new glyph ids when the font was subset.
     remap: Option<GlyphRemapper>,
+    /// Default horizontal advance (font units) of each used glyph, for `TJ` adjustments.
+    advances: HashMap<u16, u16>,
 }
 
 impl EmbeddedFont {
@@ -60,7 +62,7 @@ struct FontResource {
 }
 
 /// Deterministic 6-letter subset tag derived from the glyph set.
-fn subset_tag(gids: &BTreeMap<u16, char>, name: &str) -> String {
+fn subset_tag(gids: &BTreeMap<u16, String>, name: &str) -> String {
     let mut h: u64 = 0xcbf2_9ce4_8422_2325;
     for b in name
         .bytes()
@@ -131,6 +133,7 @@ pub fn render_pdf(
                         metrics: FontMetrics::parse(bytes)?,
                         used_gids: BTreeMap::new(),
                         remap: None,
+                        advances: HashMap::new(),
                     })),
                     Err(_) => FontKind::Standard14,
                 };
@@ -149,7 +152,11 @@ pub fn render_pdf(
             }) = font_map.get_mut(&key)
             {
                 for g in &span.shaped {
-                    f.used_gids.entry(g.gid).or_insert(g.ch);
+                    let text = g.unicode().map(|u| u.into_owned()).unwrap_or_default();
+                    let entry = f.used_gids.entry(g.gid).or_default();
+                    if entry.is_empty() {
+                        *entry = text;
+                    }
                 }
             }
         }
@@ -271,6 +278,33 @@ pub fn render_pdf(
                     content.restore_state();
                     continue;
                 }
+                PageItem::Ellipse(e) => {
+                    // Four cubic Bézier arcs.
+                    const K: f32 = 0.552_284_8;
+                    let (cx, cy) = (e.cx, page_h - e.cy);
+                    let (ox, oy) = (e.rx * K, e.ry * K);
+                    content.save_state();
+                    content.move_to(cx + e.rx, cy);
+                    content.cubic_to(cx + e.rx, cy + oy, cx + ox, cy + e.ry, cx, cy + e.ry);
+                    content.cubic_to(cx - ox, cy + e.ry, cx - e.rx, cy + oy, cx - e.rx, cy);
+                    content.cubic_to(cx - e.rx, cy - oy, cx - ox, cy - e.ry, cx, cy - e.ry);
+                    content.cubic_to(cx + ox, cy - e.ry, cx + e.rx, cy - oy, cx + e.rx, cy);
+                    content.close_path();
+                    if let Some(c) = e.fill {
+                        content.set_fill_rgb(c.r, c.g, c.b);
+                    }
+                    if let Some(c) = e.stroke {
+                        content.set_stroke_rgb(c.r, c.g, c.b);
+                        content.set_line_width(e.line_width);
+                    }
+                    match (e.fill.is_some(), e.stroke.is_some()) {
+                        (true, true) => content.fill_nonzero_and_stroke(),
+                        (true, false) => content.fill_nonzero(),
+                        _ => content.stroke(),
+                    };
+                    content.restore_state();
+                    continue;
+                }
                 PageItem::Image(img) => {
                     let Some((name, _)) = image_res.get(&img.image) else {
                         continue;
@@ -323,11 +357,29 @@ pub fn render_pdf(
                     content.show(Str(span.text.as_bytes()));
                 }
                 FontKind::Embedded(font) => {
-                    let mut cid_bytes = Vec::with_capacity(span.shaped.len() * 2);
+                    // TJ with adjustments wherever the shaped advance (kerning, character
+                    // spacing) differs from the glyph's default width.
+                    let upem = font.metrics.units_per_em.max(1) as f32;
+                    let mut positioned = content.show_positioned();
+                    let mut items = positioned.items();
+                    let mut run: Vec<u8> = Vec::with_capacity(span.shaped.len() * 2);
                     for g in &span.shaped {
-                        cid_bytes.extend_from_slice(&font.cid(g.gid).to_be_bytes());
+                        run.extend_from_slice(&font.cid(g.gid).to_be_bytes());
+                        let default = font.advances.get(&g.gid).copied().unwrap_or(0) as f32
+                            * span.font_size
+                            / upem;
+                        let adjust = (default - g.x_advance) / span.font_size * 1000.0;
+                        if adjust.abs() > 0.01 {
+                            items.show(Str(&run));
+                            items.adjust(adjust);
+                            run.clear();
+                        }
                     }
-                    content.show(Str(&cid_bytes));
+                    if !run.is_empty() {
+                        items.show(Str(&run));
+                    }
+                    items.finish();
+                    positioned.finish();
                 }
             }
             content.end_text();
@@ -453,10 +505,11 @@ fn write_embedded_font(
     cid.default_width(500.0);
     let mut widths = cid.widths();
     for &gid in font.used_gids.keys() {
-        let adv = face
+        let units = face
             .glyph_hor_advance(ttf_parser::GlyphId(gid))
-            .unwrap_or(0) as f32
-            * scale;
+            .unwrap_or(0);
+        font.advances.insert(gid, units);
+        let adv = units as f32 * scale;
         let c = font.cid(gid);
         widths.same(c, c, adv);
     }
@@ -501,8 +554,10 @@ fn write_embedded_font(
     font_stream.finish();
 
     let mut cmap = UnicodeCmap::new(Name(b"Custom"), system_info);
-    for (&gid, &ch) in &font.used_gids {
-        cmap.pair(font.cid(gid), ch);
+    for (&gid, text) in &font.used_gids {
+        if !text.is_empty() {
+            cmap.pair_with_multiple(font.cid(gid), text.chars());
+        }
     }
     let (cmap_payload, cmap_compressed) = maybe_compress(&cmap.finish(), compress);
     let mut cmap_stream = pdf.stream(cmap_ref, &cmap_payload);

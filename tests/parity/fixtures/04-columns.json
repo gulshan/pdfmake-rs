@@ -1,0 +1,15 @@
+{
+  "content": [
+    { "columns": [
+      { "width": 100, "text": "Fixed 100pt column with some text that wraps." },
+      { "width": "*", "text": "Star column takes the remaining width and also wraps its text across lines." },
+      { "width": "auto", "text": "Auto col" }
+    ], "columnGap": 10 },
+    { "text": "After columns", "margin": [0, 10, 0, 0] },
+    { "columns": [
+      { "width": "50%", "text": "Half width" },
+      { "width": "*", "text": "Rest" }
+    ] },
+    { "columns": ["Implicit star A", "Implicit star B", "Implicit star C"] }
+  ]
+}

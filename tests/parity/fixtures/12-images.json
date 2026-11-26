@@ -1,0 +1,12 @@
+{
+  "images": { "logo": "$PNG" },
+  "content": [
+    "Image natural size:",
+    { "image": "logo" },
+    "Width 150:",
+    { "image": "logo", "width": 150 },
+    "Fit 50x50, centered:",
+    { "image": "$PNG", "fit": [50, 50], "alignment": "center" },
+    "After images"
+  ]
+}

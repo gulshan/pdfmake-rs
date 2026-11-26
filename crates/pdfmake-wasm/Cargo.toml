@@ -7,8 +7,13 @@ license.workspace = true
 [lib]
 crate-type = ["cdylib", "rlib"]
 
+[features]
+default = ["svg"]
+# SVG nodes via svg2pdf/usvg; disable for a smaller .wasm
+svg = ["pdfmake-core/svg"]
+
 [dependencies]
-pdfmake-core = { path = "../pdfmake-core" }
+pdfmake-core = { path = "../pdfmake-core", default-features = false, features = ["std"] }
 wasm-bindgen = "0.2"
 serde = { workspace = true }
 serde-wasm-bindgen = "0.6"

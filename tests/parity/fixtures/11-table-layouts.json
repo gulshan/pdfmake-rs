@@ -1,0 +1,9 @@
+{
+  "content": [
+    { "layout": "noBorders", "table": { "body": [["no", "borders"], ["c", "d"]] } },
+    { "text": " " },
+    { "layout": "headerLineOnly", "table": { "headerRows": 1, "body": [["Head A", "Head B"], ["1", "2"], ["3", "4"]] } },
+    { "text": " " },
+    { "table": { "body": [[{ "text": "filled", "fillColor": "#dddddd" }, "plain"], ["plain", { "text": "filled 2", "fillColor": "#ccffcc" }]] } }
+  ]
+}

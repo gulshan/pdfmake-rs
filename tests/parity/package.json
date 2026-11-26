@@ -1,0 +1,16 @@
+{
+  "name": "pdfmake-rs-parity",
+  "private": true,
+  "type": "module",
+  "description": "Differential tests: pdfmake-rs vs pdfmake 0.3.15",
+  "scripts": {
+    "parity": "node run.mjs"
+  },
+  "devDependencies": {
+    "@napi-rs/canvas": "0.1.80",
+    "pdfjs-dist": "5.4.296",
+    "pdfmake": "0.3.15",
+    "pixelmatch": "7.1.0",
+    "pngjs": "7.0.0"
+  }
+}

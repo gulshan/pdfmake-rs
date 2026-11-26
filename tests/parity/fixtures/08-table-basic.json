@@ -1,0 +1,9 @@
+{
+  "content": [
+    { "table": { "widths": [100, "*", "auto"], "body": [["Fixed", "Star column", "Auto"], ["a", "b with longer text that wraps when the star column is narrow enough", "c"], ["1", "2", "3"]] } },
+    { "text": "Auto widths:", "margin": [0, 10, 0, 5] },
+    { "table": { "body": [["Name", "Qty", "Description"], ["Apple", "3", "Red fruit"], ["Banana", "12", "Yellow and curved"]] } },
+    { "text": "Star widths:", "margin": [0, 10, 0, 5] },
+    { "table": { "widths": ["*", "*"], "body": [["Left", "Right"], ["x", "y"]] } }
+  ]
+}

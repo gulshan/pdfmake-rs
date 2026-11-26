@@ -5,3 +5,6 @@ packages/pdfmake-ts/src/wasm/*.wasm
 packages/pdfmake-ts/src/wasm/*.js
 packages/pdfmake-ts/src/wasm/package.json
 packages/pdfmake-ts/src/wasm/.gitignore
+tests/parity/.work
+packages/pdfmake-ts/src/wasm/size-report.json
+packages/pdfmake-ts/src/wasm/*_bg.wasm.d.ts

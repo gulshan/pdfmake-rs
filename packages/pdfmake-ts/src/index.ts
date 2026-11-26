@@ -6,12 +6,13 @@ import type {
   TDocumentDefinitions,
   TFontDictionary,
   UrlAccessPolicy,
+  WasmSource,
 } from "./types.js";
 import { OutputDocumentBrowser, type WasmPdfMakeHandle } from "./OutputDocumentBrowser.js";
 import { UrlResolver } from "./urlResolver.js";
 import { collectResourceUrls, prefetchResources } from "./resources.js";
 
-export * from "./types.js";
+export type * from "./types.js";
 export { OutputDocumentBrowser } from "./OutputDocumentBrowser.js";
 
 interface WasmModule {
@@ -53,12 +54,29 @@ class PdfMakeFacade implements PdfMakeBrowser {
   private fontDictionary: TFontDictionary = {};
   private urlResolver = new UrlResolver();
   private progressCallback: ((progress: number) => void) | null = null;
+  /** Explicit module source for `initWasm` (bytes, `WebAssembly.Module`, URL or Response). */
+  private wasmSource: WasmSource | undefined;
+
+  /**
+   * Initializes the WebAssembly module eagerly. Pass the `.wasm` bytes, a compiled
+   * `WebAssembly.Module`, a URL or a `Response` when the default lookup (relative to this
+   * module via `fetch`) does not work, e.g. in Node.js or with custom bundling.
+   */
+  async initWasm(source?: WasmSource): Promise<void> {
+    if (source !== undefined) {
+      if (this.wasmInstancePromise) {
+        throw new Error("initWasm(source) must be called before the first PDF is created");
+      }
+      this.wasmSource = source;
+    }
+    await this.getWasm();
+  }
 
   private async getWasm() {
     if (!this.wasmInstancePromise) {
       this.wasmInstancePromise = (async () => {
         const mod = (await import("./wasm/pdfmake_wasm.js")) as unknown as WasmModule;
-        await mod.default();
+        await mod.default(this.wasmSource === undefined ? undefined : { module_or_path: this.wasmSource });
         const instance = new mod.WasmPdfMake();
         for (const [name, bytes] of this.pendingVfs) {
           instance.addVfsFile(name, bytes);

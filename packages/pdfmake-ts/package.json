@@ -12,14 +12,16 @@
     }
   },
   "scripts": {
-    "build:wasm": "wasm-pack build ../../crates/pdfmake-wasm --target web --out-dir ../../packages/pdfmake-ts/src/wasm",
-    "build": "tsc",
+    "build:wasm": "node scripts/build-wasm.mjs",
+    "build:wasm:lite": "node scripts/build-wasm.mjs --no-svg",
+    "build": "tsc && node scripts/copy-wasm.mjs",
     "test": "vitest run"
   },
   "dependencies": {
     "@types/pdfmake": "^0.3.0"
   },
   "devDependencies": {
+    "binaryen": "132.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   },

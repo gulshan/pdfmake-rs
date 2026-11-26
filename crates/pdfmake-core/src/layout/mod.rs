@@ -14,9 +14,10 @@ use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, Ima
 use crate::layout::shaping::{shape_text, wrap_text_uax14, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
-    Alignment, CallbackId, Color, ContentInput, ContentNode, ContentObject, Dimension,
-    DocumentDefinition, DynamicContent, ImageSource, InlineTableLayout, PageBreak, PageMargins,
-    PageOrientation, PageSize, Style, StyleRef, UnbreakableOverflowPolicy,
+    Alignment, CallbackId, Color, ContentNode, ContentObject, Dimension, DocumentDefinition,
+    DynamicContent, ImageSource, Inheritable, InlineTableLayout, ListSeparator, PageBreak,
+    PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
+    UnbreakableOverflowPolicy,
 };
 
 type SharedImages = Rc<RefCell<ImageStore>>;
@@ -26,8 +27,6 @@ use crate::PdfMakeError;
 
 /// Upper bound on `pageBreakBefore` re-layout passes (each `true` answer triggers one).
 const MAX_PAGE_BREAK_PASSES: usize = 256;
-/// Horizontal indent used for list items.
-const LIST_INDENT: f32 = 18.0;
 
 /// Resolved style properties for a text run or block.
 #[derive(Debug, Clone)]
@@ -129,7 +128,7 @@ impl ResolvedStyle {
                 self.color = c;
             }
         }
-        if let Some(ref bg_str) = obj.background {
+        if let Some(bg_str) = obj.background_color() {
             self.background = Color::parse(bg_str);
         }
         if let Some(alignment) = obj.alignment {
@@ -204,6 +203,18 @@ pub struct PositionedImage {
     pub clip: Option<[f32; 4]>,
 }
 
+/// An ellipse (list bullets); center coordinates are top-down PDF points.
+#[derive(Debug, Clone)]
+pub struct PositionedEllipse {
+    pub cx: f32,
+    pub cy: f32,
+    pub rx: f32,
+    pub ry: f32,
+    pub fill: Option<Color>,
+    pub stroke: Option<Color>,
+    pub line_width: f32,
+}
+
 /// A drawable item on a page; items are painted in order.
 #[derive(Debug, Clone)]
 pub enum PageItem {
@@ -211,6 +222,25 @@ pub enum PageItem {
     Line(PositionedLine),
     Rect(PositionedRect),
     Image(PositionedImage),
+    Ellipse(PositionedEllipse),
+}
+
+/// List marker waiting for the first line of its list item (pdfmake attaches markers
+/// to the first line laid out inside the item).
+#[derive(Debug, Clone)]
+struct PendingMarker {
+    kind: MarkerKind,
+    style: ResolvedStyle,
+    /// Left edge of the list (markers are drawn at `list_left`, bodies at `list_left + gap`).
+    list_left: f32,
+}
+
+#[derive(Debug, Clone)]
+enum MarkerKind {
+    Disc,
+    Circle,
+    Square,
+    Text(String),
 }
 
 /// A laid-out page ready for PDF rendering.
@@ -318,7 +348,8 @@ pub fn layout_document_with<'a>(
     let images: SharedImages = Rc::default();
 
     loop {
-        let (pages, records) = layout_body(doc, fonts, vfs, *opts, &forced, &base, &images)?;
+        let (pages, records, sections) =
+            layout_body(doc, fonts, vfs, *opts, &forced, &base, &images)?;
         let nodes = build_node_infos(&pages, &records);
 
         if let (Some(cb), true) = (doc.page_break_before, pass < MAX_PAGE_BREAK_PASSES) {
@@ -348,7 +379,9 @@ pub fn layout_document_with<'a>(
         }
 
         let mut pages = pages;
-        add_dynamic_content(doc, fonts, vfs, *opts, &base, &images, &mut pages)?;
+        add_dynamic_content(
+            doc, fonts, vfs, *opts, &base, &images, &sections, &mut pages,
+        )?;
         let images = std::mem::take(&mut images.borrow_mut().images);
         return Ok(LayoutResult {
             pages,
@@ -379,6 +412,62 @@ fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
     base
 }
 
+/// Per-section header/footer/background override.
+#[derive(Clone, Copy, Default)]
+enum Slot<'a> {
+    /// Not set on the section: use the document-level value.
+    #[default]
+    Unset,
+    /// Explicit `null`: nothing.
+    Off,
+    Set(&'a DynamicContent),
+}
+
+impl<'a> Slot<'a> {
+    /// Resolves a section property (`"inherit"` copies the previous section's slot).
+    fn from_section(value: &'a Option<Option<DynamicContent>>, previous: Slot<'a>) -> Self {
+        match value {
+            None => Slot::Unset,
+            Some(None) => Slot::Off,
+            Some(Some(dc)) if dc.as_str() == Some("inherit") => previous,
+            Some(Some(dc)) => Slot::Set(dc),
+        }
+    }
+
+    fn or_document(self, doc: Option<&'a DynamicContent>) -> Option<&'a DynamicContent> {
+        match self {
+            Slot::Unset => doc,
+            Slot::Off => None,
+            Slot::Set(dc) => Some(dc),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct SectionSlots<'a> {
+    header: Slot<'a>,
+    footer: Slot<'a>,
+    background: Slot<'a>,
+}
+
+/// Applies a page orientation the way pdfmake does (only swaps when needed).
+fn with_orientation(size: PageSize, orientation: PageOrientation) -> PageSize {
+    let landscape = size.width > size.height;
+    match orientation {
+        PageOrientation::Landscape if !landscape => PageSize {
+            width: size.height,
+            height: size.width,
+        },
+        PageOrientation::Portrait if landscape => PageSize {
+            width: size.height,
+            height: size.width,
+        },
+        _ => size,
+    }
+}
+
+type BodyLayout<'a> = (Vec<LaidOutPage>, Vec<NodeRecord>, Vec<SectionSlots<'a>>);
+
 fn layout_body<'a>(
     doc: &'a DocumentDefinition,
     fonts: &'a FontRegistry,
@@ -387,13 +476,15 @@ fn layout_body<'a>(
     forced: &HashSet<usize>,
     base: &ResolvedStyle,
     images: &SharedImages,
-) -> Result<(Vec<LaidOutPage>, Vec<NodeRecord>), PdfMakeError> {
+) -> Result<BodyLayout<'a>, PdfMakeError> {
     let default_orientation = doc.page_orientation.unwrap_or(PageOrientation::Portrait);
-    let default_page_size = doc
-        .page_size
-        .as_ref()
-        .map(|s| s.resolve(default_orientation))
-        .unwrap_or_else(|| PageSize::a4().oriented(default_orientation));
+    let default_page_size = with_orientation(
+        doc.page_size
+            .as_ref()
+            .map(|s| s.resolve(PageOrientation::Portrait))
+            .unwrap_or_else(PageSize::a4),
+        default_orientation,
+    );
     let default_margins = doc
         .page_margins
         .as_ref()
@@ -414,46 +505,77 @@ fn layout_body<'a>(
     engine.images = images.clone();
     engine.doc_images = doc.images.as_ref();
 
-    if let Some(sections) = doc.sections.as_ref().filter(|s| !s.is_empty()) {
-        for (idx, section) in sections.iter().enumerate() {
-            let orient = section
-                .page_orientation
-                .or(doc.page_orientation)
-                .unwrap_or(PageOrientation::Portrait);
-            let size = section
-                .page_size
-                .as_ref()
-                .or(doc.page_size.as_ref())
-                .map(|s| s.resolve(orient))
-                .unwrap_or_else(|| PageSize::a4().oriented(orient));
-            let margins = section
-                .page_margins
-                .as_ref()
-                .or(doc.page_margins.as_ref())
-                .map(|m| m.resolve())
-                .unwrap_or_default();
+    let mut sections: Vec<SectionSlots<'a>> = vec![SectionSlots::default()];
+    for node in doc.content.as_slice() {
+        let section = match node {
+            ContentNode::Object(o) => o.section.as_deref().map(|s| (o.as_ref(), s)),
+            _ => None,
+        };
+        let Some((props, body)) = section else {
+            if engine.pages.is_empty() {
+                engine
+                    .pages
+                    .push(LaidOutPage::new(default_page_size, default_margins, 0));
+            }
+            engine.layout_node(node, base)?;
+            continue;
+        };
+
+        // pdfmake processSection: start a new page unless the current one is empty.
+        let current = engine.pages.get(engine.current_page);
+        if current.is_none_or(|p| !p.items.is_empty()) {
+            let size = match &props.page_size {
+                Some(PageSizeSpec::Name(n)) if n == "inherit" => current.map(|p| p.size),
+                Some(spec) => Some(spec.resolve(PageOrientation::Portrait)),
+                None => None,
+            }
+            .unwrap_or(default_page_size);
+            let size = match props.page_orientation {
+                Some(Inheritable::Value(o)) => with_orientation(size, o),
+                Some(Inheritable::Inherit(_)) => match current {
+                    Some(p) if p.size.width > p.size.height => {
+                        with_orientation(size, PageOrientation::Landscape)
+                    }
+                    Some(_) => with_orientation(size, PageOrientation::Portrait),
+                    None => size,
+                },
+                None => size,
+            };
+            let margins = match &props.page_margins {
+                Some(Inheritable::Inherit(_)) => current.map(|p| p.margins),
+                Some(Inheritable::Value(m)) => Some(m.resolve()),
+                None => None,
+            }
+            .unwrap_or(default_margins);
+            let previous = current.map(|p| sections[p.section]).unwrap_or_default();
+            sections.push(SectionSlots {
+                header: Slot::from_section(&props.header, previous.header),
+                footer: Slot::from_section(&props.footer, previous.footer),
+                background: Slot::from_section(&props.background, previous.background),
+            });
 
             engine.set_geometry(size, margins);
-            engine.section = idx;
-            if idx == 0 {
-                engine.pages.push(LaidOutPage::new(size, margins, idx));
+            engine.section = sections.len() - 1;
+            if engine.pages.is_empty() {
+                engine
+                    .pages
+                    .push(LaidOutPage::new(size, margins, engine.section));
                 engine.current_page = 0;
                 engine.cursor_y = margins.top;
             } else {
-                // Always start a fresh page for a new section.
                 engine.current_page = engine.pages.len() - 1;
                 engine.new_page()?;
             }
-            engine.layout_content_input(&section.content, base)?;
         }
-    } else {
+        engine.layout_node(body, base)?;
+    }
+    if engine.pages.is_empty() {
         engine
             .pages
             .push(LaidOutPage::new(default_page_size, default_margins, 0));
-        engine.layout_content_input(&doc.content, base)?;
     }
 
-    Ok((engine.pages, engine.records))
+    Ok((engine.pages, engine.records, sections))
 }
 
 fn build_node_infos(pages: &[LaidOutPage], records: &[NodeRecord]) -> Vec<NodeInfo> {
@@ -475,6 +597,7 @@ enum DynamicKind {
     Background,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn add_dynamic_content<'a>(
     doc: &'a DocumentDefinition,
     fonts: &'a FontRegistry,
@@ -482,17 +605,16 @@ fn add_dynamic_content<'a>(
     opts: LayoutOptions<'a>,
     base: &ResolvedStyle,
     images: &SharedImages,
+    sections: &[SectionSlots<'a>],
     pages: &mut [LaidOutPage],
 ) -> Result<(), PdfMakeError> {
     let count = pages.len();
     for (i, page) in pages.iter_mut().enumerate() {
-        let (size, margins, section) = (page.size, page.margins, page.section);
-        let sec = doc.sections.as_ref().and_then(|s| s.get(section));
-        let header = sec.and_then(|s| s.header.as_ref()).or(doc.header.as_ref());
-        let footer = sec.and_then(|s| s.footer.as_ref()).or(doc.footer.as_ref());
-        let background = sec
-            .and_then(|s| s.background.as_ref())
-            .or(doc.background.as_ref());
+        let (size, margins) = (page.size, page.margins);
+        let slots = sections.get(page.section).copied().unwrap_or_default();
+        let header = slots.header.or_document(doc.header.as_ref());
+        let footer = slots.footer.or_document(doc.footer.as_ref());
+        let background = slots.background.or_document(doc.background.as_ref());
 
         let ctx = DynamicCtx {
             doc,
@@ -648,6 +770,8 @@ struct LayoutEngine<'a> {
     images: SharedImages,
     /// Document-level `images` dictionary.
     doc_images: Option<&'a HashMap<String, ImageSource>>,
+    /// List markers to draw next to the next text line.
+    pending_markers: Vec<PendingMarker>,
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -683,6 +807,7 @@ impl<'a> LayoutEngine<'a> {
             repeating_headers: false,
             images: Rc::default(),
             doc_images: None,
+            pending_markers: Vec::new(),
         };
         engine.set_geometry(page_size, margins);
         engine
@@ -695,15 +820,17 @@ impl<'a> LayoutEngine<'a> {
         self.area_width = (size.width - margins.left - margins.right).max(1.0);
     }
 
-    fn layout_content_input(
-        &mut self,
-        input: &'a ContentInput,
-        style: &ResolvedStyle,
-    ) -> Result<(), PdfMakeError> {
-        for node in input.as_slice() {
-            self.layout_node(node, style)?;
+    /// pdfmake `moveToNextPage(pageOrientation)`: page breaks may switch orientation.
+    fn break_page(&mut self, orientation: Option<PageOrientation>) -> Result<(), PdfMakeError> {
+        if let Some(o) = orientation {
+            let size = with_orientation(self.page_size, o);
+            if size != self.page_size {
+                self.set_geometry(size, self.margins);
+                // Force a fresh page with the new geometry.
+                self.current_page = self.pages.len().saturating_sub(1);
+            }
         }
-        Ok(())
+        self.new_page()
     }
 
     fn new_page(&mut self) -> Result<(), PdfMakeError> {
@@ -802,7 +929,7 @@ impl<'a> LayoutEngine<'a> {
                 text: flatten_text(node),
                 style: obj.and_then(|o| o.style.clone()),
                 page_break: obj.and_then(|o| o.page_break),
-                page_orientation: obj.and_then(|o| o.page_orientation),
+                page_orientation: obj.and_then(|o| o.page_orientation.and_then(|p| p.value())),
                 node_type: node_type(node),
                 page_numbers: Vec::new(),
                 pages: 0,
@@ -883,8 +1010,9 @@ impl<'a> LayoutEngine<'a> {
                 Ok(())
             }
             ContentNode::Object(obj) => {
+                let orientation = obj.page_orientation.and_then(|p| p.value());
                 if obj.page_break == Some(PageBreak::Before) || self.forced.contains(&key) {
-                    self.new_page()?;
+                    self.break_page(orientation)?;
                 }
                 let rec = self.begin_record(key, node);
                 if obj.unbreakable == Some(true) {
@@ -894,7 +1022,7 @@ impl<'a> LayoutEngine<'a> {
                 }
                 self.end_record(rec);
                 if obj.page_break == Some(PageBreak::After) {
-                    self.new_page()?;
+                    self.break_page(orientation)?;
                 }
                 Ok(())
             }
@@ -959,21 +1087,9 @@ impl<'a> LayoutEngine<'a> {
         } else if let Some(ref cols) = obj.columns {
             self.layout_columns(cols, obj.column_gap.unwrap_or(0.0), &style)?;
         } else if let Some(ref items) = obj.ul {
-            self.layout_unordered_list(
-                items,
-                obj.list_type.as_deref(),
-                obj.marker_color.as_deref(),
-                &style,
-            )?;
+            self.layout_list(obj, items, false, &style)?;
         } else if let Some(ref items) = obj.ol {
-            self.layout_ordered_list(
-                items,
-                obj.list_type.as_deref(),
-                obj.start.unwrap_or(1),
-                obj.reversed.unwrap_or(false),
-                obj.marker_color.as_deref(),
-                &style,
-            )?;
+            self.layout_list(obj, items, true, &style)?;
         } else if let Some(ref table) = obj.table {
             self.layout_table(table, obj.layout.as_ref(), &style)?;
         } else if obj.image.is_some() || obj.svg.is_some() {
@@ -1039,44 +1155,32 @@ impl<'a> LayoutEngine<'a> {
         avail: f32,
         style: &ResolvedStyle,
     ) -> Result<Vec<f32>, PdfMakeError> {
-        let mut resolved = vec![None; cols.len()];
-        let mut star_count = 0usize;
-        let mut used = 0.0f32;
+        let (specs, mins, maxs) = self.column_measures(cols, style)?;
+        Ok(table::compute_widths(&specs, &mins, &maxs, avail))
+    }
 
-        for (i, col) in cols.iter().enumerate() {
-            let width_spec = match col {
-                ContentNode::Object(obj) => obj.width.as_ref(),
-                _ => None,
-            };
-            match width_spec {
-                Some(Dimension::Fixed(w)) => {
-                    resolved[i] = Some(*w);
-                    used += *w;
+    /// Width spec (columns without `width` are `*`) and content min/max of each column.
+    #[allow(clippy::type_complexity)]
+    fn column_measures(
+        &self,
+        cols: &'a [ContentNode],
+        style: &ResolvedStyle,
+    ) -> Result<(Vec<table::ColSpec>, Vec<f32>, Vec<f32>), PdfMakeError> {
+        let mut specs = Vec::with_capacity(cols.len());
+        let mut mins = Vec::with_capacity(cols.len());
+        let mut maxs = Vec::with_capacity(cols.len());
+        for col in cols {
+            specs.push(match col {
+                ContentNode::Object(obj) if obj.width.is_some() => {
+                    table::parse_dimension(obj.width.as_ref())
                 }
-                Some(Dimension::Keyword(k)) if k == "auto" => {
-                    let intrinsic = self.measure_min_max(col, style)?.1;
-                    resolved[i] = Some(intrinsic);
-                    used += intrinsic;
-                }
-                Some(Dimension::Keyword(k)) if k.ends_with('%') => {
-                    let pct = k.trim_end_matches('%').parse::<f32>().unwrap_or(0.0);
-                    let w = avail * (pct / 100.0);
-                    resolved[i] = Some(w);
-                    used += w;
-                }
-                _ => {
-                    star_count += 1;
-                }
-            }
+                _ => table::ColSpec::Star,
+            });
+            let (mn, mx) = self.measure_min_max(col, style)?;
+            mins.push(mn);
+            maxs.push(mx);
         }
-
-        let star_w = if star_count > 0 {
-            ((avail - used).max(0.0)) / (star_count as f32)
-        } else {
-            0.0
-        };
-
-        Ok(resolved.into_iter().map(|w| w.unwrap_or(star_w)).collect())
+        Ok((specs, mins, maxs))
     }
 
     /// Returns the (minimum, maximum) intrinsic width of a node, including horizontal margins.
@@ -1116,20 +1220,32 @@ impl<'a> LayoutEngine<'a> {
                     }
                     out
                 } else if let Some(ref cols) = obj.columns {
+                    // pdfmake ColumnCalculator.measureMinMax
                     let gap = obj.column_gap.unwrap_or(0.0) * cols.len().saturating_sub(1) as f32;
+                    let (specs, mins, maxs) = self.column_measures(cols, &s)?;
                     let mut out = (gap, gap);
-                    for child in cols {
-                        let (a, b) = self.measure_min_max(child, &s)?;
-                        out = (out.0 + a, out.1 + b);
+                    let mut star = (0.0f32, 0.0f32, 0usize);
+                    for (i, spec) in specs.iter().enumerate() {
+                        match spec {
+                            table::ColSpec::Star => {
+                                star = (star.0.max(mins[i]), star.1.max(maxs[i]), star.2 + 1)
+                            }
+                            table::ColSpec::Fixed(w) => out = (out.0 + w, out.1 + w),
+                            _ => out = (out.0 + mins[i], out.1 + maxs[i]),
+                        }
                     }
-                    out
+                    (
+                        out.0 + star.0 * star.2 as f32,
+                        out.1 + star.1 * star.2 as f32,
+                    )
                 } else if let Some(items) = obj.ul.as_ref().or(obj.ol.as_ref()) {
                     let mut out = (0.0f32, 0.0f32);
                     for child in items {
                         let (a, b) = self.measure_min_max(child, &s)?;
                         out = (out.0.max(a), out.1.max(b));
                     }
-                    (out.0 + LIST_INDENT, out.1 + LIST_INDENT)
+                    let gap = self.list_markers(obj, items, obj.ol.is_some(), &s)?.0;
+                    (out.0 + gap, out.1 + gap)
                 } else if let Some(ref table) = obj.table {
                     self.measure_table(table, obj.layout.as_ref(), &s)?
                 } else if obj.image.is_some() || obj.svg.is_some() {
@@ -1215,107 +1331,164 @@ impl<'a> LayoutEngine<'a> {
         Ok((min_w, max_w.max(min_w)))
     }
 
-    fn layout_unordered_list(
-        &mut self,
+    /// Computes the list gap (pdfmake: width of `"9. "`, or the widest ordered marker)
+    /// and the marker of each item (`None` for nested lists and `type: none`).
+    fn list_markers(
+        &self,
+        obj: &ContentObject,
         items: &'a [ContentNode],
-        list_type: Option<&str>,
-        marker_color: Option<&str>,
+        ordered: bool,
         style: &ResolvedStyle,
-    ) -> Result<(), PdfMakeError> {
-        let bullet = match list_type.unwrap_or("disc") {
-            "none" => "",
-            "circle" => "o",
-            "square" => "-",
-            _ => "*",
+    ) -> Result<(f32, Vec<Option<MarkerKind>>), PdfMakeError> {
+        let mut gap = self.measure_run("9. ", style)?.0;
+        let is_list = |n: &ContentNode| matches!(n, ContentNode::Object(o) if o.ul.is_some() || o.ol.is_some());
+        let item_type = |n: &'a ContentNode| match n {
+            ContentNode::Object(o) => o.item_list_type.as_deref(),
+            _ => None,
         };
-        let mut marker_style = style.clone();
-        if let Some(mc) = marker_color.and_then(Color::parse) {
-            marker_style.color = mc;
+        let list_type = obj.list_type.as_deref();
+        let mut markers = Vec::with_capacity(items.len());
+
+        if ordered {
+            let reversed = obj.reversed.unwrap_or(false);
+            let mut counter = obj.start.unwrap_or_else(|| {
+                if reversed {
+                    items.iter().filter(|n| !is_list(n)).count() as i32
+                } else {
+                    1
+                }
+            });
+            for item in items {
+                if is_list(item) {
+                    markers.push(None);
+                    continue;
+                }
+                let value = match item {
+                    ContentNode::Object(o) => o.counter.unwrap_or(counter),
+                    _ => counter,
+                };
+                let kind = item_type(item).or(list_type).unwrap_or("decimal");
+                let text = ordered_marker_text(value, kind, obj.separator.as_ref());
+                if let Some(ref t) = text {
+                    gap = gap.max(self.measure_run(t, style)?.0);
+                }
+                markers.push(text.map(MarkerKind::Text));
+                counter += if reversed { -1 } else { 1 };
+            }
+        } else {
+            for item in items {
+                markers.push(if is_list(item) {
+                    None
+                } else {
+                    match item_type(item).or(list_type).unwrap_or("disc") {
+                        "none" => None,
+                        "circle" => Some(MarkerKind::Circle),
+                        "square" => Some(MarkerKind::Square),
+                        _ => Some(MarkerKind::Disc),
+                    }
+                });
+            }
         }
-        self.layout_list_items(items, |_| bullet.to_string(), &marker_style, style)
+        Ok((gap, markers))
     }
 
-    fn layout_ordered_list(
+    fn layout_list(
         &mut self,
+        obj: &'a ContentObject,
         items: &'a [ContentNode],
-        list_type: Option<&str>,
-        start: i32,
-        reversed: bool,
-        marker_color: Option<&str>,
+        ordered: bool,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
+        let (gap, markers) = self.list_markers(obj, items, ordered, style)?;
         let mut marker_style = style.clone();
-        if let Some(mc) = marker_color.and_then(Color::parse) {
-            marker_style.color = mc;
+        if let Some(c) = obj.marker_color.as_deref().and_then(Color::parse) {
+            marker_style.color = c;
         }
-        let kind = list_type.unwrap_or("decimal");
-        let len = items.len() as i32;
-        self.layout_list_items(
-            items,
-            |idx| {
-                let n = if reversed {
-                    start + len - 1 - (idx as i32)
-                } else {
-                    start + (idx as i32)
-                };
-                match kind {
-                    "none" => String::new(),
-                    "lower-alpha" => format!("{}.", alpha_label(n, false)),
-                    "upper-alpha" => format!("{}.", alpha_label(n, true)),
-                    "lower-roman" => format!("{}.", roman_label(n, false)),
-                    "upper-roman" => format!("{}.", roman_label(n, true)),
-                    _ => format!("{n}."),
+
+        let (saved_left, saved_width) = (self.area_left, self.area_width);
+        let list_left = self.area_left;
+        self.area_left += gap;
+        self.area_width = (self.area_width - gap).max(1.0);
+
+        for (item, marker) in items.iter().zip(markers) {
+            let depth = self.pending_markers.len();
+            if let Some(kind) = marker {
+                let mut ms = marker_style.clone();
+                if let ContentNode::Object(o) = item {
+                    if let Some(c) = o.marker_color.as_deref().and_then(Color::parse) {
+                        ms.color = c;
+                    }
                 }
-            },
-            &marker_style,
-            style,
-        )
-    }
-
-    fn layout_list_items<F>(
-        &mut self,
-        items: &'a [ContentNode],
-        marker_fn: F,
-        marker_style: &ResolvedStyle,
-        body_style: &ResolvedStyle,
-    ) -> Result<(), PdfMakeError>
-    where
-        F: Fn(usize) -> String,
-    {
-        let saved_left = self.area_left;
-        let saved_width = self.area_width;
-
-        for (idx, item) in items.iter().enumerate() {
-            let marker = marker_fn(idx);
-            if !marker.is_empty() {
-                let (_, line_h, ascender) = self.measure_run(&marker, marker_style)?;
-                self.ensure_space(line_h)?;
-                let run = self.shape_for_style(&marker, marker_style)?;
-                let y_baseline = self.cursor_y + ascender;
-                self.push_item(PageItem::Text(PositionedSpan {
-                    x: saved_left,
-                    y_baseline,
-                    width: run.width,
-                    height: line_h,
-                    ascender,
-                    text: marker,
-                    shaped: run.glyphs,
-                    font_name: marker_style.font.clone(),
-                    font_style: marker_style.font_style(),
-                    font_size: marker_style.font_size,
-                    color: marker_style.color,
-                    background: None,
-                    decoration: None,
-                }));
+                self.pending_markers.push(PendingMarker {
+                    kind,
+                    style: ms,
+                    list_left,
+                });
             }
-
-            self.area_left = saved_left + LIST_INDENT;
-            self.area_width = (saved_width - LIST_INDENT).max(1.0);
-            self.layout_node(item, body_style)?;
+            self.layout_node(item, style)?;
+            self.pending_markers.truncate(depth);
         }
 
         self.area_left = saved_left;
         self.area_width = saved_width;
+        Ok(())
+    }
+
+    /// Draws pending list markers next to a text line starting at `line_top`.
+    fn emit_markers(&mut self, line_top: f32, line_ascender: f32) -> Result<(), PdfMakeError> {
+        if self.pending_markers.is_empty() {
+            return Ok(());
+        }
+        let markers = std::mem::take(&mut self.pending_markers);
+        for m in markers {
+            let fs = m.style.font_size;
+            let (_, line_h, asc) = self.measure_run("9", &m.style)?;
+            let color = m.style.color;
+            match m.kind {
+                MarkerKind::Disc | MarkerKind::Circle => {
+                    let r = fs / 6.0;
+                    let filled = matches!(m.kind, MarkerKind::Disc);
+                    self.push_item(PageItem::Ellipse(PositionedEllipse {
+                        cx: m.list_left + r,
+                        cy: line_top + asc - fs / 3.0,
+                        rx: r,
+                        ry: r,
+                        fill: filled.then_some(color),
+                        stroke: (!filled).then_some(color),
+                        line_width: 1.0,
+                    }));
+                }
+                MarkerKind::Square => {
+                    let size = fs / 3.0;
+                    self.push_item(PageItem::Rect(PositionedRect {
+                        x: m.list_left,
+                        y: line_top + asc - fs / 3.0 - size / 2.0,
+                        width: size,
+                        height: size,
+                        color,
+                        opacity: 1.0,
+                    }));
+                }
+                MarkerKind::Text(text) => {
+                    let run = self.shape_for_style(&text, &m.style)?;
+                    self.push_item(PageItem::Text(PositionedSpan {
+                        x: m.list_left,
+                        y_baseline: line_top + line_ascender,
+                        width: run.width,
+                        height: line_h,
+                        ascender: asc,
+                        text,
+                        shaped: run.glyphs,
+                        font_name: m.style.font.clone(),
+                        font_style: m.style.font_style(),
+                        font_size: fs,
+                        color,
+                        background: None,
+                        decoration: None,
+                    }));
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1428,6 +1601,8 @@ impl<'a> LayoutEngine<'a> {
         let max_asc = spans.iter().map(|s| s.4).fold(0.0f32, f32::max);
 
         self.ensure_space(max_h)?;
+        let line_top = self.cursor_y;
+        self.emit_markers(line_top, max_asc)?;
 
         let mut x = match para_style.alignment {
             Alignment::Left | Alignment::Justify => self.area_left,
@@ -1518,6 +1693,8 @@ impl<'a> LayoutEngine<'a> {
 
         for line_text in wrapped {
             self.ensure_space(line_h)?;
+            let line_top = self.cursor_y;
+            self.emit_markers(line_top, ascender)?;
             if line_text.is_empty() {
                 self.cursor_y += line_h;
                 continue;
@@ -1587,8 +1764,27 @@ fn image_box(obj: &ContentObject, data: &ImageData) -> (f32, f32, [f32; 4], bool
         };
         return (bw, bh, [dx, dy, dw, dh], true);
     }
-    let w = fixed_dimension(&obj.width).unwrap_or(iw);
-    let h = fixed_dimension(&obj.height).unwrap_or(ih * w / iw);
+    // pdfmake measureImageWithDimensions
+    let ratio = iw / ih;
+    let (nw, nh) = (fixed_dimension(&obj.width), fixed_dimension(&obj.height));
+    let mut w = nw.unwrap_or_else(|| nh.map_or(iw, |h| h * ratio));
+    let mut h = nh.unwrap_or_else(|| nw.map_or(ih, |w| w / ratio));
+    if let Some(max) = obj.max_width.filter(|&m| m < w) {
+        w = max;
+        h = w / ratio;
+    }
+    if let Some(max) = obj.max_height.filter(|&m| m < h) {
+        h = max;
+        w = h * ratio;
+    }
+    if let Some(min) = obj.min_width.filter(|&m| m > w) {
+        w = min;
+        h = w / ratio;
+    }
+    if let Some(min) = obj.min_height.filter(|&m| m > h) {
+        h = min;
+        w = h * ratio;
+    }
     (w, h, [0.0, 0.0, w, h], false)
 }
 
@@ -1630,6 +1826,32 @@ fn node_type(node: &ContentNode) -> &'static str {
             }
         }
     }
+}
+
+/// pdfmake `buildOrderedMarker` text (including the trailing space), or `None` for `none`.
+fn ordered_marker_text(
+    counter: i32,
+    kind: &str,
+    separator: Option<&ListSeparator>,
+) -> Option<String> {
+    let value = match kind {
+        "none" => return None,
+        "upper-alpha" => alpha_label(counter, true),
+        "lower-alpha" => alpha_label(counter, false),
+        "upper-roman" if (1..=4999).contains(&counter) => roman_label(counter, true),
+        "lower-roman" if (1..=4999).contains(&counter) => roman_label(counter, false),
+        _ => counter.to_string(),
+    };
+    Some(match separator {
+        None => format!("{value}. "),
+        Some(ListSeparator::Suffix(s)) if s.is_empty() => value,
+        Some(ListSeparator::Suffix(s)) => format!("{value}{s} "),
+        Some(ListSeparator::Wrap(parts)) => {
+            let prefix = parts.first().cloned().flatten().unwrap_or_default();
+            let suffix = parts.get(1).cloned().flatten().unwrap_or_default();
+            format!("{prefix}{value}{suffix} ")
+        }
+    })
 }
 
 fn alpha_label(n: i32, upper: bool) -> String {

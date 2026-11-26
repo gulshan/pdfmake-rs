@@ -1,0 +1,7 @@
+{
+  "content": [
+    { "text": ["Normal start, ", { "text": "bold middle", "bold": true }, ", ", { "text": "italic part", "italics": true }, " and a long normal tail that wraps onto the next line of the paragraph to test inline flow."] },
+    { "text": [{ "text": "Big ", "fontSize": 20 }, { "text": "small", "fontSize": 9 }, " baseline"] },
+    { "text": ["Colored ", { "text": "red", "color": "red" }, " and ", { "text": "blue", "color": "blue" }] }
+  ]
+}

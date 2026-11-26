@@ -48,10 +48,16 @@ fn columns_and_lists_layout() {
     let texts: Vec<&str> = laid_out.pages[0].spans().map(|s| s.text.as_str()).collect();
     assert!(texts.contains(&"Fixed column"));
     assert!(texts.contains(&"Auto"));
-    assert!(texts.contains(&"*"));
-    assert!(texts.contains(&"II."));
-    assert!(texts.contains(&"III."));
-    assert!(texts.contains(&"IV."));
+    // ul bullets are vector discs (pdfmake), ol markers are text with a trailing space
+    let discs = laid_out.pages[0]
+        .items
+        .iter()
+        .filter(|i| matches!(i, pdfmake_core::PageItem::Ellipse(_)))
+        .count();
+    assert_eq!(discs, 2);
+    assert!(texts.contains(&"II. "));
+    assert!(texts.contains(&"III. "));
+    assert!(texts.contains(&"IV. "));
 
     let out = pdfmake
         .create_pdf(&doc, &CreatePdfOptions::default(), &NoopCallbackResolver)
@@ -107,18 +113,11 @@ fn unbreakable_block_moves_to_next_page_and_errors_on_overflow() {
 
 #[test]
 fn sections_override_page_orientation() {
+    // pdfmake 0.3 `section` nodes
     let json = r#"{
-        "sections": [
-            {
-                "pageSize": "A4",
-                "pageOrientation": "portrait",
-                "content": ["Portrait section"]
-            },
-            {
-                "pageSize": "A4",
-                "pageOrientation": "landscape",
-                "content": ["Landscape section"]
-            }
+        "content": [
+            { "section": ["Portrait section"], "pageSize": "A4", "pageOrientation": "portrait" },
+            { "section": ["Landscape section"], "pageSize": "A4", "pageOrientation": "landscape" }
         ]
     }"#;
     let doc: DocumentDefinition = serde_json::from_str(json).unwrap();

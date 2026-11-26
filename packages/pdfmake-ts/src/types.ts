@@ -31,7 +31,12 @@ export interface OutputDocumentBrowser {
   print(win?: Window | null): Promise<void>;
 }
 
+/** Source of the `.wasm` binary accepted by `initWasm` (pdfmake-rs extension). */
+export type WasmSource = BufferSource | WebAssembly.Module | URL | string | Response | Promise<Response>;
+
 export interface PdfMakeBrowser {
+  /** pdfmake-rs extension: initialize the WebAssembly module, optionally from explicit bytes. */
+  initWasm(source?: WasmSource): Promise<void>;
   createPdf(
     docDefinition: TDocumentDefinitions,
     options?: PdfCreateOptions

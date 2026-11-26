@@ -1,0 +1,9 @@
+{
+  "pageOrientation": "landscape",
+  "pageSize": "A5",
+  "pageMargins": 30,
+  "content": [
+    "Landscape A5 page with 30pt margins.",
+    { "text": "Second line, right aligned.", "alignment": "right" }
+  ]
+}

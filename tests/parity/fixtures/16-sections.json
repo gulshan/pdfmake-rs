@@ -1,0 +1,9 @@
+{
+  "content": [
+    { "section": ["Section one, portrait A4."] },
+    { "section": ["Section two, landscape."], "pageOrientation": "landscape" },
+    { "section": ["Section three, A5 with 20pt margins."], "pageSize": "A5", "pageMargins": 20 },
+    { "section": ["Section four inherits A5 and margins."], "pageSize": "inherit", "pageMargins": "inherit" },
+    { "text": "Orientation switch via pageBreak", "pageBreak": "before", "pageOrientation": "landscape" }
+  ]
+}

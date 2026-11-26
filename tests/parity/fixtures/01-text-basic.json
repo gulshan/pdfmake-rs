@@ -1,0 +1,12 @@
+{
+  "content": [
+    "Plain paragraph. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.",
+    { "text": "Centered heading", "fontSize": 20, "alignment": "center" },
+    { "text": "Right aligned text", "alignment": "right" },
+    { "text": "Bold line", "bold": true },
+    { "text": "Italic line", "italics": true },
+    { "text": "Bold italic line", "bold": true, "italics": true },
+    { "text": "Small 8pt text that is long enough to wrap across more than one line when the page is A4 with default margins of forty points on every side of the page.", "fontSize": 8 },
+    "Line one\nLine two after explicit newline\n\nAfter blank line"
+  ]
+}

@@ -44,18 +44,18 @@ pub trait TableLayout: Send + Sync {
     }
 }
 
-/// pdfmake preset padding: no outer left/right padding.
-fn preset_padding_left(col_idx: usize) -> f32 {
+/// pdfmake preset padding: no outer left/right padding, `inner` between columns.
+fn preset_padding_left(col_idx: usize, inner: f32) -> f32 {
     if col_idx == 0 {
         0.0
     } else {
-        4.0
+        inner
     }
 }
 
-fn preset_padding_right(col_idx: usize, node: &TableNodeInfo) -> f32 {
+fn preset_padding_right(col_idx: usize, node: &TableNodeInfo, inner: f32) -> f32 {
     if col_idx + 1 < node.col_count {
-        4.0
+        inner
     } else {
         0.0
     }
@@ -79,10 +79,10 @@ impl TableLayout for NoBordersLayout {
         0.0
     }
     fn padding_left(&self, col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        preset_padding_left(col_idx)
+        preset_padding_left(col_idx, 4.0)
     }
     fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32 {
-        preset_padding_right(col_idx, node)
+        preset_padding_right(col_idx, node, 4.0)
     }
 }
 
@@ -104,10 +104,10 @@ impl TableLayout for HeaderLineOnlyLayout {
         0.0
     }
     fn padding_left(&self, col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        preset_padding_left(col_idx)
+        preset_padding_left(col_idx, 8.0)
     }
     fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32 {
-        preset_padding_right(col_idx, node)
+        preset_padding_right(col_idx, node, 8.0)
     }
 }
 
@@ -136,10 +136,10 @@ impl TableLayout for LightHorizontalLinesLayout {
         }
     }
     fn padding_left(&self, col_idx: usize, _node: &TableNodeInfo) -> f32 {
-        preset_padding_left(col_idx)
+        preset_padding_left(col_idx, 8.0)
     }
     fn padding_right(&self, col_idx: usize, node: &TableNodeInfo) -> f32 {
-        preset_padding_right(col_idx, node)
+        preset_padding_right(col_idx, node, 8.0)
     }
 }
 

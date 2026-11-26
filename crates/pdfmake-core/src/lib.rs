@@ -23,10 +23,10 @@ pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
     Alignment, CallbackId, CallbackRef, Color, ContentInput, ContentNode, ContentObject, Dimension,
-    DocumentDefinition, DocumentInfo, DynamicContent, ImageCover, ImageSource, InlineTableLayout,
-    LayoutColor, LayoutNumber, PageBreak, PageMargins, PageOrientation, PageSize, PdfPermissions,
-    Section, Style, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
-    UnbreakableOverflowPolicy,
+    DocumentDefinition, DocumentInfo, DynamicContent, ImageCover, ImageSource, InheritKeyword,
+    Inheritable, InlineTableLayout, LayoutColor, LayoutNumber, ListSeparator, PageBreak,
+    PageMargins, PageOrientation, PageSize, PdfPermissions, Style, TableDefinition, TableHeights,
+    TableLayoutSpec, TableWidths, UnbreakableOverflowPolicy,
 };
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};
 pub use vfs::VirtualFileSystem;

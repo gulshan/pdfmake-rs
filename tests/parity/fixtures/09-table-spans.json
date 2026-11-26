@@ -1,0 +1,9 @@
+{
+  "content": [
+    { "table": { "widths": [80, 80, 80, 80], "body": [
+      [{ "text": "Two cols", "colSpan": 2 }, {}, { "text": "Two rows", "rowSpan": 2 }, "d"],
+      ["e", "f", {}, "h"],
+      [{ "text": "All four columns spanned", "colSpan": 4, "alignment": "center" }, {}, {}, {}]
+    ] } }
+  ]
+}

@@ -26,7 +26,7 @@ describe("extractCallbacks", () => {
     const fill = () => "#eee";
     const { sanitized, sanitizedTableLayouts } = extractCallbacks(
       { header, content: ["x"] },
-      { zebra: { fillColor: fill, hLineWidth: 1 } }
+      { zebra: { fillColor: fill, hLineWidth: 1 } },
     );
     expect(sanitized).toEqual({ header: { __cbId: 1 }, content: ["x"] });
     expect(sanitizedTableLayouts).toEqual({ zebra: { fillColor: { __cbId: 2 }, hLineWidth: 1 } });
@@ -50,7 +50,7 @@ describe("extractCallbacks", () => {
             i === 0 || i === n.table.body.length ? 2 : n.table.widths.length,
           fillColor: (row: number, _n: unknown, col: number) => (row % 2 === 0 && col === 1 ? "#ccc" : null),
         },
-      }
+      },
     );
     const tableNode = { rowCount: 3, colCount: 4, widths: [10, 20, 30, 40], headerRows: 1 };
     expect(invokeCallback(1, { kind: "tableNumber", index: 3, node: tableNode })).toBe(2);
@@ -67,13 +67,13 @@ describe("extractCallbacks", () => {
         getFollowingNodesOnPage(): LayoutNodeInfo[];
         getNodesOnNextPage(): LayoutNodeInfo[];
         getPreviousNodesOnPage(): LayoutNodeInfo[];
-      }
+      },
     ) => [q.getFollowingNodesOnPage().length, q.getNodesOnNextPage().length, q.getPreviousNodesOnPage().length];
     const v02 = (
       current: LayoutNodeInfo,
       following: LayoutNodeInfo[],
       nextPage: LayoutNodeInfo[],
-      previous: LayoutNodeInfo[]
+      previous: LayoutNodeInfo[],
     ) => [current.text, following.length, nextPage.length, previous.length];
 
     const { invokeCallback } = extractCallbacks({ a: v03, b: v02 });

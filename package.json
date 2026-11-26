@@ -2,12 +2,19 @@
   "name": "pdfmake-rs-workspace",
   "private": true,
   "type": "module",
-  "packageManager": "pnpm@12.23.0",
   "scripts": {
     "build:wasm": "pnpm --filter pdfmake-rs build:wasm",
     "build": "pnpm --filter pdfmake-rs build",
     "test": "pnpm --filter pdfmake-rs test",
     "parity": "pnpm --filter pdfmake-rs-parity parity",
-    "bench": "pnpm --filter pdfmake-rs-parity bench"
-  }
+    "bench": "pnpm --filter pdfmake-rs-parity bench",
+    "lint": "oxlint --deny-warnings",
+    "fmt": "oxfmt",
+    "fmt:check": "oxfmt --check"
+  },
+  "devDependencies": {
+    "oxfmt": "^0.80.0",
+    "oxlint": "^1.95.0"
+  },
+  "packageManager": "pnpm@12.23.0"
 }

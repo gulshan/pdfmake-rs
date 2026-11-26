@@ -24,7 +24,7 @@ export function loadLocalFiles(engine: Engine, resources: ResourceRefs, held: st
     if (!engine.localAccessPolicy) {
       engine.warn?.(
         "local",
-        "No local access policy defined. Consider using setLocalAccessPolicy() to restrict local file system access."
+        "No local access policy defined. Consider using setLocalAccessPolicy() to restrict local file system access.",
       );
     } else if (!engine.localAccessPolicy(path)) {
       throw new Error(`Local file access denied by policy: ${path}`);

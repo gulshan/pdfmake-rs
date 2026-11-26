@@ -35,17 +35,26 @@ const diffDir = path.join(work, "diff");
 [jsOut, rsOut, diffDir].forEach(reset);
 
 // ---------------------------------------------------------------- render
-const rs = spawnSync(
+const rsRun = spawnSync(
   "cargo",
   [
-    "run", "--release", "-q", "-p", "pdfmake-core", "--example", "render_json", "--",
-    fontsDir, rsOut, ...Object.keys(docs).map((n) => path.join(docsDir, `${n}.json`)),
+    "run",
+    "--release",
+    "-q",
+    "-p",
+    "pdfmake-core",
+    "--example",
+    "render_json",
+    "--",
+    fontsDir,
+    rsOut,
+    ...Object.keys(docs).map((n) => path.join(docsDir, `${n}.json`)),
   ],
-  { cwd: repoRoot, encoding: "utf8" }
+  { cwd: repoRoot, encoding: "utf8" },
 );
-process.stdout.write(rs.stdout ?? "");
-if (rs.status !== 0) {
-  process.stderr.write(rs.stderr ?? "");
+process.stdout.write(rsRun.stdout ?? "");
+if (rsRun.status !== 0) {
+  process.stderr.write(rsRun.stderr ?? "");
 }
 
 const pdfmake = require("pdfmake");
@@ -63,7 +72,15 @@ for (const [name, doc] of Object.entries(docs)) {
 
 // ---------------------------------------------------------------- compare
 function compare(js, rs) {
-  const result = { jsPages: js.pages.length, rsPages: rs.pages.length, total: 0, matched: 0, maxDx: 0, maxDy: 0, issues: [] };
+  const result = {
+    jsPages: js.pages.length,
+    rsPages: rs.pages.length,
+    total: 0,
+    matched: 0,
+    maxDx: 0,
+    maxDy: 0,
+    issues: [],
+  };
   if (js.pages.length !== rs.pages.length) {
     result.issues.push(`page count: pdfmake ${js.pages.length}, rs ${rs.pages.length}`);
   }
@@ -83,7 +100,9 @@ function compare(js, rs) {
         if (d < bestD) [best, bestD] = [i, d];
       });
       if (best < 0) {
-        result.issues.push(`p${p + 1} missing "${line.text.slice(0, 60)}" @(${line.x.toFixed(1)},${line.y.toFixed(1)})`);
+        result.issues.push(
+          `p${p + 1} missing "${line.text.slice(0, 60)}" @(${line.x.toFixed(1)},${line.y.toFixed(1)})`,
+        );
         continue;
       }
       const c = pool.splice(best, 1)[0];
@@ -95,7 +114,7 @@ function compare(js, rs) {
         result.matched++;
       } else {
         result.issues.push(
-          `p${p + 1} moved "${line.text.slice(0, 40)}" pdfmake(${line.x.toFixed(1)},${line.y.toFixed(1)}) rs(${c.x.toFixed(1)},${c.y.toFixed(1)})`
+          `p${p + 1} moved "${line.text.slice(0, 40)}" pdfmake(${line.x.toFixed(1)},${line.y.toFixed(1)}) rs(${c.x.toFixed(1)},${c.y.toFixed(1)})`,
         );
       }
     }
@@ -125,7 +144,7 @@ for (const name of Object.keys(docs)) {
       await renderPages(path.join(jsOut, `${name}.pdf`)),
       await renderPages(path.join(rsOut, `${name}.pdf`)),
       diffDir,
-      name
+      name,
     );
     r.pixelDiff = diffs;
     r.maxPixelDiff = Math.max(0, ...diffs);
@@ -138,9 +157,11 @@ for (const name of Object.keys(docs)) {
   if (!r.pass) failures++;
   const px = visual ? `${(r.maxPixelDiff * 100).toFixed(2)}%` : "-";
   console.log(
-    `${name.padEnd(24)}${`${r.jsPages}/${r.rsPages}`.padEnd(14)}${String(r.total).padEnd(8)}${(r.ratio * 100).toFixed(0).padStart(4)}%  ${r.maxDx.toFixed(1).padStart(6)} ${r.maxDy.toFixed(1).padStart(6)}  ${px.padStart(6)}  ${r.pass ? "PASS" : "FAIL"}`
+    `${name.padEnd(24)}${`${r.jsPages}/${r.rsPages}`.padEnd(14)}${String(r.total).padEnd(8)}${(r.ratio * 100).toFixed(0).padStart(4)}%  ${r.maxDx.toFixed(1).padStart(6)} ${r.maxDy.toFixed(1).padStart(6)}  ${px.padStart(6)}  ${r.pass ? "PASS" : "FAIL"}`,
   );
 }
 fs.writeFileSync(path.join(work, "report.json"), JSON.stringify(report, null, 2));
-console.log(`\n${Object.keys(report).length - failures} / ${Object.keys(docs).length} fixtures at parity (details: .work/report.json)`);
+console.log(
+  `\n${Object.keys(report).length - failures} / ${Object.keys(docs).length} fixtures at parity (details: .work/report.json)`,
+);
 if (strict && failures > 0) process.exit(1);

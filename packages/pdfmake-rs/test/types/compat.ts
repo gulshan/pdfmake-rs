@@ -31,12 +31,28 @@ export const sample: Ours.TDocumentDefinitions = {
   content: [
     "plain",
     { text: ["mixed ", { text: "bold", bold: true }], style: ["body", { fontSize: 9 }] },
-    { columns: [{ width: "*", text: "a" }, { width: 100, stack: ["b", "c"] }], columnGap: 10 },
+    {
+      columns: [
+        { width: "*", text: "a" },
+        { width: 100, stack: ["b", "c"] },
+      ],
+      columnGap: 10,
+    },
     { ul: ["x", { text: "y", listType: "square" }] },
     { ol: ["x", "y"], type: "lower-roman", separator: ["(", ")"] },
     {
-      layout: { hLineWidth: (i, node) => (i === 0 || i === node.table.body.length ? 2 : 1), fillColor: (row) => (row % 2 ? "#eee" : null) },
-      table: { headerRows: 1, widths: ["*", "auto"], body: [["h1", "h2"], [{ text: "a", colSpan: 2 }, {}]] },
+      layout: {
+        hLineWidth: (i, node) => (i === 0 || i === node.table.body.length ? 2 : 1),
+        fillColor: (row) => (row % 2 ? "#eee" : null),
+      },
+      table: {
+        headerRows: 1,
+        widths: ["*", "auto"],
+        body: [
+          ["h1", "h2"],
+          [{ text: "a", colSpan: 2 }, {}],
+        ],
+      },
     },
     { image: "logo", fit: [100, 100] },
     { svg: "<svg/>", width: 20 },

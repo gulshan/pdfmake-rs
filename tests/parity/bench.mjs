@@ -38,8 +38,13 @@ const { docs, docsDir, fontsDir, fontMap } = await prepare({
   extra: { "big-text": bigText, "big-table": bigTable },
 });
 const names = Object.keys(docs);
-const pageCount = (bytes) => (Buffer.from(bytes).toString("latin1").match(/\/Type\s*\/Page(?!s)/g) ?? []).length;
-const median = (xs) => [...xs].sort((a, b) => a - b)[Math.floor(xs.length / 2)];
+const pageCount = (bytes) =>
+  (
+    Buffer.from(bytes)
+      .toString("latin1")
+      .match(/\/Type\s*\/Page(?!s)/g) ?? []
+  ).length;
+const median = (xs) => xs.toSorted((a, b) => a - b)[Math.floor(xs.length / 2)];
 const gc = () => globalThis.gc?.();
 
 async function timeDoc(render, doc) {
@@ -103,11 +108,23 @@ const cold = {};
     stdio: "inherit",
   });
   if (build.status !== 0) process.exit(1);
-  const exe = path.join(repoRoot, "target", "release", "examples", process.platform === "win32" ? "render_json.exe" : "render_json");
+  const exe = path.join(
+    repoRoot,
+    "target",
+    "release",
+    "examples",
+    process.platform === "win32" ? "render_json.exe" : "render_json",
+  );
   const run = spawnSync(
     exe,
-    ["--iterations", String(iterations), fontsDir, path.join(benchWork, "rs"), ...names.map((n) => path.join(docsDir, `${n}.json`))],
-    { encoding: "utf8" }
+    [
+      "--iterations",
+      String(iterations),
+      fontsDir,
+      path.join(benchWork, "rs"),
+      ...names.map((n) => path.join(docsDir, `${n}.json`)),
+    ],
+    { encoding: "utf8" },
   );
   if (run.status !== 0) {
     process.stderr.write(run.stdout + run.stderr);
@@ -126,7 +143,7 @@ const f = (ms) => (ms === undefined ? "-" : ms < 10 ? ms.toFixed(2) : ms < 100 ?
 const x = (a, b) => (a && b ? `${(a / b).toFixed(1)}x` : "-");
 console.log(
   `\nmedian ms per document (${iterations} runs after 1 warm-up; ${process.version}, ${process.platform})\n` +
-    "document            pages   pdfmake    wasm   native   wasm vs js  native vs js   KiB js/rs"
+    "document            pages   pdfmake    wasm   native   wasm vs js  native vs js   KiB js/rs",
 );
 const sum = { js: 0, wasm: 0, rs: 0 };
 for (const name of names) {
@@ -135,20 +152,23 @@ for (const name of names) {
   console.log(
     `${name.padEnd(20)}${String(r.js?.pages ?? "-").padStart(5)}${f(r.js?.median).padStart(10)}${f(r.wasm?.median).padStart(8)}` +
       `${f(r.rs?.median).padStart(9)}${x(r.js?.median, r.wasm?.median).padStart(13)}${x(r.js?.median, r.rs?.median).padStart(14)}` +
-      `${`${((r.js?.bytes ?? 0) / 1024).toFixed(0)}/${((r.rs?.bytes ?? 0) / 1024).toFixed(0)}`.padStart(12)}`
+      `${`${((r.js?.bytes ?? 0) / 1024).toFixed(0)}/${((r.rs?.bytes ?? 0) / 1024).toFixed(0)}`.padStart(12)}`,
   );
 }
 console.log(
   `${"total".padEnd(25)}${f(sum.js).padStart(10)}${f(sum.wasm).padStart(8)}${f(sum.rs).padStart(9)}` +
-    `${x(sum.js, sum.wasm).padStart(13)}${x(sum.js, sum.rs).padStart(14)}`
+    `${x(sum.js, sum.wasm).padStart(13)}${x(sum.js, sum.rs).padStart(14)}`,
 );
 console.log(
   `\ncold start: pdfmake require ${f(cold.pdfmake.load)} ms; wasm import+compile+instantiate ${f(cold.wasm.load)} ms, ` +
-    `font registration ${f(cold.wasm.fonts)} ms`
+    `font registration ${f(cold.wasm.fonts)} ms`,
 );
 console.log(
   `first render (incl. JIT/font parsing): ` +
-    names.map((n) => `${n} ${f(results[n].js?.first)}/${f(results[n].wasm?.first)}/${f(results[n].rs?.first)}`).slice(0, 3).join(", ") +
-    " ... (js/wasm/native ms; full data in .work/bench/results.json)"
+    names
+      .map((n) => `${n} ${f(results[n].js?.first)}/${f(results[n].wasm?.first)}/${f(results[n].rs?.first)}`)
+      .slice(0, 3)
+      .join(", ") +
+    " ... (js/wasm/native ms; full data in .work/bench/results.json)",
 );
 fs.writeFileSync(path.join(benchWork, "results.json"), JSON.stringify({ iterations, cold, results }, null, 2));

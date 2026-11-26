@@ -12,7 +12,7 @@ export { downloadPdf, openPdf } from "./core/browser.js";
 function requireWasm(): void {
   if (!isWasmLoaded()) {
     throw new Error(
-      "pdfmake-rs/sync: the WebAssembly module is not loaded; call `await pdfMake.initWasm()` or `pdfMake.initWasmSync(bytes)` first"
+      "pdfmake-rs/sync: the WebAssembly module is not loaded; call `await pdfMake.initWasm()` or `pdfMake.initWasmSync(bytes)` first",
     );
   }
 }
@@ -22,7 +22,10 @@ export function createPdfMake(): PdfMakeBrowserSync {
   const engine = createEngine();
   const createPdf: PdfMakeBrowserSync["createPdf"] = (docDefinition, options): OutputDocumentBrowserSync => {
     validateArguments(docDefinition, options);
-    const pdf = once((print) => generateSync(engine, docDefinition, options, print, requireWasm), options?.openActionAsPrint ?? false);
+    const pdf = once(
+      (print) => generateSync(engine, docDefinition, options, print, requireWasm),
+      options?.openActionAsPrint ?? false,
+    );
     const bytes = () => pdf.main().bytes;
     return {
       get pageCount() {

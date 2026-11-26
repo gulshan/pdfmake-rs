@@ -1,0 +1,11 @@
+{
+  "$schema": "./node_modules/oxfmt/configuration_schema.json",
+  "printWidth": 120,
+  "ignorePatterns": [
+    "**/*.toml",
+    "pnpm-lock.yaml",
+    "packages/pdfmake-rs/src/wasm/**",
+    "tests/parity/fixtures/**",
+    "tests/parity/png-dataurl.txt"
+  ]
+}

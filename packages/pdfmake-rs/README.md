@@ -11,13 +11,13 @@ npm install pdfmake@npm:pdfmake-rs
 
 ## Entry points
 
-| Import | Browser | Node.js |
-|---|---|---|
-| `pdfmake-rs` | async API, `download`/`open`/`print` | async API, `write(file)`, `getStream()` → `Readable`, local files |
-| `pdfmake-rs/sync` | sync API (load the module first) | sync API (module loads on first use) |
-| `pdfmake-rs/browser`, `pdfmake-rs/browser/sync` | force the browser build | |
-| `pdfmake-rs/node`, `pdfmake-rs/node/sync` | | force the Node.js build |
-| `pdfmake-rs/wasm` | the `.wasm` file, for bundlers that need its URL | |
+| Import                                          | Browser                                          | Node.js                                                           |
+| ----------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------- |
+| `pdfmake-rs`                                    | async API, `download`/`open`/`print`             | async API, `write(file)`, `getStream()` → `Readable`, local files |
+| `pdfmake-rs/sync`                               | sync API (load the module first)                 | sync API (module loads on first use)                              |
+| `pdfmake-rs/browser`, `pdfmake-rs/browser/sync` | force the browser build                          |                                                                   |
+| `pdfmake-rs/node`, `pdfmake-rs/node/sync`       |                                                  | force the Node.js build                                           |
+| `pdfmake-rs/wasm`                               | the `.wasm` file, for bundlers that need its URL |                                                                   |
 
 The `node` export condition selects the Node.js build; everything else gets the browser build.
 

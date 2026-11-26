@@ -32,7 +32,12 @@ function run(cmd, cmdArgs, cwd = repoRoot) {
 const kib = (n) => `${(n / 1024).toFixed(1)} KiB`;
 
 run("cargo", [
-  "build", "--release", "--target", "wasm32-unknown-unknown", "-p", "pdfmake-wasm",
+  "build",
+  "--release",
+  "--target",
+  "wasm32-unknown-unknown",
+  "-p",
+  "pdfmake-wasm",
   ...(noSvg ? ["--no-default-features"] : []),
 ]);
 const rawWasm = path.join(repoRoot, "target", "wasm32-unknown-unknown", "release", "pdfmake_wasm.wasm");
@@ -56,7 +61,7 @@ if (!noOpt) {
   const r = spawnSync(
     process.execPath,
     [wasmOpt, "-Oz", "--strip-debug", "--strip-producers", ...features, bgWasm, "-o", bgWasm],
-    { stdio: "inherit" }
+    { stdio: "inherit" },
   );
   if (r.status !== 0) throw new Error("wasm-opt failed");
 }
@@ -72,6 +77,6 @@ const sizes = {
 };
 console.log(
   `\nwasm size (${sizes.features}): cargo ${kib(sizes.rawCargo)}, wasm-bindgen ${kib(sizes.wasmBindgen)}, ` +
-    `wasm-opt ${kib(sizes.optimized)}, gzip ${kib(sizes.gzip)}, brotli ${kib(sizes.brotli)}`
+    `wasm-opt ${kib(sizes.optimized)}, gzip ${kib(sizes.gzip)}, brotli ${kib(sizes.brotli)}`,
 );
 fs.writeFileSync(path.join(outDir, "size-report.json"), JSON.stringify(sizes, null, 2));

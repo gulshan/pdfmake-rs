@@ -36,7 +36,10 @@ export function toReadableStream(bytes: Uint8Array): ReadableStream<Uint8Array> 
  * Generates the PDF on first use and caches it. `print()` needs a variant with an
  * `/OpenAction`, generated separately unless the document already has one.
  */
-export function once<T extends Rendered | Promise<Rendered>>(generate: (openActionAsPrint: boolean) => T, openActionAsPrint: boolean) {
+export function once<T extends Rendered | Promise<Rendered>>(
+  generate: (openActionAsPrint: boolean) => T,
+  openActionAsPrint: boolean,
+) {
   let main: T | undefined;
   let printable: T | undefined;
   return {

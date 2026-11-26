@@ -20,14 +20,16 @@ export function loadWasm(source?: WasmSource | Promise<WasmSyncSource>): Promise
   if (loaded) {
     return Promise.resolve();
   }
-  loading ??= init(source === undefined ? undefined : { module_or_path: source as Parameters<typeof init>[0] & {} }).then(
+  loading ??= init(
+    source === undefined ? undefined : { module_or_path: source as Parameters<typeof init>[0] & {} },
+  ).then(
     () => {
       loaded = true;
     },
     (error: unknown) => {
       loading = null;
       throw error;
-    }
+    },
   );
   return loading;
 }

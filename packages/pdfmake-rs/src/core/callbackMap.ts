@@ -50,10 +50,10 @@ export interface ExtractedCallbacks {
 function tableNodeShim(node: TableNodePayload): unknown {
   return {
     table: {
-      body: Array.from({ length: node.rowCount }, () => new Array(node.colCount).fill({})),
+      body: Array.from({ length: node.rowCount }, () => Array.from({ length: node.colCount }, () => ({}))),
       widths: node.widths.length
         ? node.widths.map((w) => ({ width: w, _calcWidth: w }))
-        : new Array(node.colCount).fill({ width: "auto" }),
+        : Array.from({ length: node.colCount }, () => ({ width: "auto" })),
       headerRows: node.headerRows,
     },
   };
@@ -78,7 +78,11 @@ function callPageBreakBefore(fn: AnyFn, index: number, nodes: LayoutNodeInfo[]):
   const after = nodes.slice(index + 1);
   const following = after.filter((n) => n.pageNumbers.includes(page)).map(withStackFlag);
   const nextPage = () => after.filter((n) => n.pageNumbers.includes(page + 1)).map(withStackFlag);
-  const previous = () => nodes.slice(0, index).filter((n) => n.pageNumbers.includes(page)).map(withStackFlag);
+  const previous = () =>
+    nodes
+      .slice(0, index)
+      .filter((n) => n.pageNumbers.includes(page))
+      .map(withStackFlag);
   const queries = Object.assign(following, {
     getFollowingNodesOnPage: () => following,
     getNodesOnNextPage: nextPage,
@@ -91,10 +95,7 @@ function callPageBreakBefore(fn: AnyFn, index: number, nodes: LayoutNodeInfo[]):
  * Walks `docDefinition` and `tableLayouts`, replacing JS functions with `{ __cbId: number }`
  * markers, and returns a trampoline dispatcher invoked from WASM.
  */
-export function extractCallbacks(
-  docDefinition: unknown,
-  tableLayouts?: Record<string, unknown>
-): ExtractedCallbacks {
+export function extractCallbacks(docDefinition: unknown, tableLayouts?: Record<string, unknown>): ExtractedCallbacks {
   const callbacks = new Map<number, AnyFn>();
   let nextId = 1;
 
@@ -110,7 +111,11 @@ export function extractCallbacks(
     if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
       return value;
     }
-    if (value !== null && typeof value === "object" && typeof (value as { outerHTML?: unknown }).outerHTML === "string") {
+    if (
+      value !== null &&
+      typeof value === "object" &&
+      typeof (value as { outerHTML?: unknown }).outerHTML === "string"
+    ) {
       return (value as { outerHTML: string }).outerHTML; // an SVG element given as `svg`
     }
     if (value !== null && typeof value === "object") {

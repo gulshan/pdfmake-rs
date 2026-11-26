@@ -3,7 +3,11 @@
   "version": "0.1.0",
   "description": "pdfmake-compatible PDF generation in Rust + WebAssembly, for browsers and Node.js",
   "license": "MIT",
+  "files": [
+    "dist"
+  ],
   "type": "module",
+  "sideEffects": false,
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
@@ -46,13 +50,6 @@
     "./wasm": "./dist/wasm/pdfmake_wasm_bg.wasm",
     "./package.json": "./package.json"
   },
-  "files": [
-    "dist"
-  ],
-  "sideEffects": false,
-  "engines": {
-    "node": ">=20.19.0"
-  },
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:lite": "node scripts/build-wasm.mjs --no-svg",
@@ -64,7 +61,10 @@
     "@types/node": "^22.20.7",
     "@types/pdfmake": "^0.3.5",
     "binaryen": "132.0.0",
-    "typescript": "^5.7.0",
-    "vitest": "^3.0.0"
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  },
+  "engines": {
+    "node": ">=20.19.0"
   }
 }

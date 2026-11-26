@@ -16,7 +16,11 @@ export function createUrlResolver(): UrlResolver {
 
 const normalizeProtocol = (protocol: string) => protocol.replace(/:(\/\/)?$/, "").toLowerCase();
 
-export function registerProtocol(resolver: UrlResolver, protocol: string, handler: UrlProtocolHandler = fetchUrl): void {
+export function registerProtocol(
+  resolver: UrlResolver,
+  protocol: string,
+  handler: UrlProtocolHandler = fetchUrl,
+): void {
   resolver.protocols.set(normalizeProtocol(protocol), handler);
 }
 

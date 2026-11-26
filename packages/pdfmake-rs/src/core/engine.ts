@@ -132,7 +132,13 @@ function reuseLoaded(engine: Engine, name: string, held: string[]): LoadedFile |
 }
 
 /** Records a file loaded for a document; `ready` settles when its bytes are in the VFS. */
-export function trackLoaded(engine: Engine, name: string, url: boolean, held: string[], ready?: Promise<Uint8Array>): void {
+export function trackLoaded(
+  engine: Engine,
+  name: string,
+  url: boolean,
+  held: string[],
+  ready?: Promise<Uint8Array>,
+): void {
   const file: LoadedFile = { refs: 1, ready: Promise.resolve(), done: ready === undefined, url };
   if (ready) {
     file.ready = ready.then(
@@ -145,7 +151,7 @@ export function trackLoaded(engine: Engine, name: string, url: boolean, held: st
           engine.loaded.delete(name);
         }
         throw error;
-      }
+      },
     );
   }
   engine.loaded.set(name, file);
@@ -183,7 +189,10 @@ export async function downloadUrls(engine: Engine, refs: ResourceRefs, held: str
       waits.push(loaded.ready);
     } else if (!hasFile(engine, url)) {
       if (!engine.resolver.policy) {
-        engine.warn?.("url", "No URL access policy defined. Consider using setUrlAccessPolicy() to restrict external resource downloads.");
+        engine.warn?.(
+          "url",
+          "No URL access policy defined. Consider using setUrlAccessPolicy() to restrict external resource downloads.",
+        );
       }
       trackLoaded(engine, url, true, held, resolveUrl(engine.resolver, url, headers));
       waits.push(engine.loaded.get(url)!.ready);
@@ -205,7 +214,7 @@ export function requireUrls(engine: Engine, refs: ResourceRefs, held: string[]):
   }
   if (missing.length > 0) {
     throw new Error(
-      `The sync API cannot download URLs; add these files with addVirtualFileSystem() or use the async API: ${missing.join(", ")}`
+      `The sync API cannot download URLs; add these files with addVirtualFileSystem() or use the async API: ${missing.join(", ")}`,
     );
   }
 }
@@ -283,7 +292,7 @@ export function render(engine: Engine, job: Job, openActionAsPrint: boolean): Re
       job.doc,
       { openActionAsPrint, tableLayouts: job.tableLayouts },
       job.invokeCallback,
-      job.progressCallback
+      job.progressCallback,
     );
   } catch (error) {
     throw error instanceof Error ? error : new Error(String(error));

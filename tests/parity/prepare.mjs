@@ -43,14 +43,14 @@ export async function prepare({ workDir = work, filter, extra = {} } = {}) {
   const fixtureFiles = fs
     .readdirSync(path.join(here, "fixtures"))
     .filter((f) => /\.(json|mjs)$/.test(f))
-    .sort();
+    .toSorted();
   for (const file of fixtureFiles) {
     const name = file.replace(/\.(json|mjs)$/, "");
     const full = path.join(here, "fixtures", file);
     docs[name] = substitute(
       file.endsWith(".mjs")
         ? (await import(pathToFileURL(full).href)).default
-        : JSON.parse(fs.readFileSync(full, "utf8"))
+        : JSON.parse(fs.readFileSync(full, "utf8")),
     );
   }
   Object.assign(docs, extra);

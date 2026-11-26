@@ -31,7 +31,7 @@ export function createPdfMake(): PdfMakeNodeSync {
     validateArguments(docDefinition, options);
     const pdf = once(
       (print) => generateSync(engine, docDefinition, options, print, () => initWasmSync(), loadLocalFiles),
-      options?.openActionAsPrint ?? false
+      options?.openActionAsPrint ?? false,
     );
     const buffer = () => asBuffer(pdf.main().bytes);
     return {
@@ -47,7 +47,8 @@ export function createPdfMake(): PdfMakeNodeSync {
   };
   return Object.assign(configApi(engine, initWasm), {
     initWasmSync,
-    setLocalAccessPolicy: (policy: Parameters<PdfMakeNodeSync["setLocalAccessPolicy"]>[0]) => setLocalAccessPolicy(engine, policy),
+    setLocalAccessPolicy: (policy: Parameters<PdfMakeNodeSync["setLocalAccessPolicy"]>[0]) =>
+      setLocalAccessPolicy(engine, policy),
     createPdf,
   });
 }

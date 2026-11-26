@@ -8,13 +8,26 @@ import { afterAll, describe, expect, it, vi } from "vitest";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const wasmDir = path.join(here, "..", "src", "wasm");
-const built = fs.existsSync(path.join(wasmDir, "pdfmake_wasm_bg.wasm")) && fs.existsSync(path.join(wasmDir, "pdfmake_wasm.js"));
+const built =
+  fs.existsSync(path.join(wasmDir, "pdfmake_wasm_bg.wasm")) && fs.existsSync(path.join(wasmDir, "pdfmake_wasm.js"));
 // Any TTF works; pdfmake's Roboto is installed for the parity tests.
-const robotoPath = path.join(here, "..", "..", "..", "tests", "parity", "node_modules", "pdfmake", "fonts", "Roboto", "Roboto-Regular.ttf");
+const robotoPath = path.join(
+  here,
+  "..",
+  "..",
+  "..",
+  "tests",
+  "parity",
+  "node_modules",
+  "pdfmake",
+  "fonts",
+  "Roboto",
+  "Roboto-Regular.ttf",
+);
 
 const PNG_1X1 = Buffer.from(
   "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
-  "base64"
+  "base64",
 );
 const latin1 = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "pdfmake-rs-"));
@@ -99,7 +112,9 @@ describe.skipIf(!built)("node entry (async)", async () => {
     expect(Object.keys(pdfMake.fonts)).toEqual(["Bytes", "Named"]);
 
     for (const font of ["Bytes", "Named"]) {
-      const pdf = latin1(await pdfMake.createPdf({ compress: false, defaultStyle: { font }, content: ["Hi"] }).getBuffer());
+      const pdf = latin1(
+        await pdfMake.createPdf({ compress: false, defaultStyle: { font }, content: ["Hi"] }).getBuffer(),
+      );
       expect(pdf).toContain("/FontFile2");
       expect(pdf).toMatch(/\/BaseFont \/[A-Z]{6}\+Roboto/);
     }

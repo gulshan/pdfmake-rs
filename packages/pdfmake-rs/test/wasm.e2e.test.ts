@@ -12,7 +12,7 @@ const built = fs.existsSync(wasmPath) && fs.existsSync(path.join(here, "..", "sr
 // 1x1 RGBA PNG
 const PNG_1X1 = Uint8Array.from(
   atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
-  (c) => c.charCodeAt(0)
+  (c) => c.charCodeAt(0),
 );
 
 const latin1 = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
@@ -68,7 +68,18 @@ describe.skipIf(!built)("wasm end-to-end", () => {
     });
     const doc = {
       compress: false,
-      content: [{ layout: "zebra", table: { body: [["a", "b"], ["c", "d"], ["e", "f"]] } }],
+      content: [
+        {
+          layout: "zebra",
+          table: {
+            body: [
+              ["a", "b"],
+              ["c", "d"],
+              ["e", "f"],
+            ],
+          },
+        },
+      ],
     };
     const pdf = latin1(await pdfMake.createPdf(doc).getBuffer());
     expect(fillCalls).toContainEqual([0, 1]);
@@ -97,7 +108,10 @@ describe.skipIf(!built)("wasm end-to-end", () => {
     const doc = {
       compress: false,
       images: { logo: "test://assets/logo.png" },
-      content: [{ image: "logo", width: 20 }, { image: "test://assets/logo.png", width: 30 }],
+      content: [
+        { image: "logo", width: 20 },
+        { image: "test://assets/logo.png", width: 30 },
+      ],
     };
     const pdf = latin1(await pdfMake.createPdf(doc).getBuffer());
     expect(fetched).toBe(1);
@@ -108,7 +122,7 @@ describe.skipIf(!built)("wasm end-to-end", () => {
     const enc = latin1(await pdfMake.createPdf({ userPassword: "pw", content: ["secret"] }).getBuffer());
     expect(enc).toContain("/Encrypt");
     await expect(pdfMake.createPdf({ content: [{ image: "missing.png" }] }).getBuffer()).rejects.toThrow(
-      /missing\.png/
+      /missing\.png/,
     );
   });
 });

@@ -20,7 +20,10 @@ export function createPdfMake(): PdfMakeBrowser {
   };
   const createPdf: PdfMakeBrowser["createPdf"] = (docDefinition, options): OutputDocumentBrowser => {
     validateArguments(docDefinition, options);
-    const pdf = once((print) => generate(engine, docDefinition, options, print, load), options?.openActionAsPrint ?? false);
+    const pdf = once(
+      (print) => generate(engine, docDefinition, options, print, load),
+      options?.openActionAsPrint ?? false,
+    );
     const bytes = async () => (await pdf.main()).bytes;
     return {
       getBuffer: bytes,

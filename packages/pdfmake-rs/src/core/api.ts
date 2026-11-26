@@ -85,7 +85,7 @@ export async function generate(
   options: CreatePdfOptions | undefined,
   openActionAsPrint: boolean,
   loadWasm: () => Promise<void>,
-  loadLocalFiles?: LocalFileLoader
+  loadLocalFiles?: LocalFileLoader,
 ): Promise<Rendered> {
   await loadWasm();
   const job = engines.prepare(engine, docDefinition, options);
@@ -106,7 +106,7 @@ export function generateSync(
   options: CreatePdfOptions | undefined,
   openActionAsPrint: boolean,
   loadWasm: () => void,
-  loadLocalFiles?: LocalFileLoader
+  loadLocalFiles?: LocalFileLoader,
 ): Rendered {
   loadWasm();
   const job = engines.prepare(engine, docDefinition, options);

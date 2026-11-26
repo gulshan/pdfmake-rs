@@ -22,13 +22,56 @@ export type PatternFill = [string, string];
 
 /** Page size names from pdfkit / pdfmake. */
 export type PredefinedPageSize =
-  | "4A0" | "2A0"
-  | "A0" | "A1" | "A2" | "A3" | "A4" | "A5" | "A6" | "A7" | "A8" | "A9" | "A10"
-  | "B0" | "B1" | "B2" | "B3" | "B4" | "B5" | "B6" | "B7" | "B8" | "B9" | "B10"
-  | "C0" | "C1" | "C2" | "C3" | "C4" | "C5" | "C6" | "C7" | "C8" | "C9" | "C10"
-  | "RA0" | "RA1" | "RA2" | "RA3" | "RA4"
-  | "SRA0" | "SRA1" | "SRA2" | "SRA3" | "SRA4"
-  | "EXECUTIVE" | "FOLIO" | "LEGAL" | "LETTER" | "TABLOID";
+  | "4A0"
+  | "2A0"
+  | "A0"
+  | "A1"
+  | "A2"
+  | "A3"
+  | "A4"
+  | "A5"
+  | "A6"
+  | "A7"
+  | "A8"
+  | "A9"
+  | "A10"
+  | "B0"
+  | "B1"
+  | "B2"
+  | "B3"
+  | "B4"
+  | "B5"
+  | "B6"
+  | "B7"
+  | "B8"
+  | "B9"
+  | "B10"
+  | "C0"
+  | "C1"
+  | "C2"
+  | "C3"
+  | "C4"
+  | "C5"
+  | "C6"
+  | "C7"
+  | "C8"
+  | "C9"
+  | "C10"
+  | "RA0"
+  | "RA1"
+  | "RA2"
+  | "RA3"
+  | "RA4"
+  | "SRA0"
+  | "SRA1"
+  | "SRA2"
+  | "SRA3"
+  | "SRA4"
+  | "EXECUTIVE"
+  | "FOLIO"
+  | "LEGAL"
+  | "LETTER"
+  | "TABLOID";
 
 /** Page size in points. `height: "auto"` grows the page with its content. */
 export interface CustomPageSize {
@@ -434,7 +477,11 @@ export interface ContextPageSize {
   orientation: PageOrientation;
 }
 
-export type DynamicContent = (currentPage: number, pageCount: number, pageSize: ContextPageSize) => Content | null | undefined;
+export type DynamicContent = (
+  currentPage: number,
+  pageCount: number,
+  pageSize: ContextPageSize,
+) => Content | null | undefined;
 export type DynamicBackground = (currentPage: number, pageSize: ContextPageSize) => Content | null | undefined;
 
 export interface NodeStartPosition {
@@ -523,9 +570,15 @@ export interface ImageDefinition {
 
 export type PDFVersion = "1.3" | "1.4" | "1.5" | "1.6" | "1.7" | "1.7ext3";
 export type PDFSubset =
-  | "PDF/A-1" | "PDF/A-1a" | "PDF/A-1b"
-  | "PDF/A-2" | "PDF/A-2a" | "PDF/A-2b"
-  | "PDF/A-3" | "PDF/A-3a" | "PDF/A-3b"
+  | "PDF/A-1"
+  | "PDF/A-1a"
+  | "PDF/A-1b"
+  | "PDF/A-2"
+  | "PDF/A-2a"
+  | "PDF/A-2b"
+  | "PDF/A-3"
+  | "PDF/A-3a"
+  | "PDF/A-3b"
   | "PDF/UA";
 
 export interface TDocumentDefinitions {

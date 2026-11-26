@@ -9,7 +9,7 @@ use std::sync::Arc;
 use crate::callbacks::{
     CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
 };
-use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
+use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, ImageStore};
 use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
@@ -19,6 +19,7 @@ use crate::model::{
     PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
     UnbreakableOverflowPolicy,
 };
+use crate::standard_fonts::StandardFont;
 
 type SharedImages = Rc<RefCell<ImageStore>>;
 use crate::table_layouts::TableLayout;
@@ -772,12 +773,19 @@ struct InlineLine {
 /// Longest string (bytes) whose shaped run is cached; longer text is shaped word by word.
 const MAX_CACHED_RUN_LEN: usize = 64;
 
-/// A font parsed once per layout engine.
+/// A font prepared once per layout engine.
 struct CachedFont<'a> {
-    /// Address of the font bytes (cache key).
+    /// Address of the font bytes or standard font data (cache key).
     id: usize,
-    face: shaping::ShapingFace<'a>,
+    face: FontFace<'a>,
     metrics: FontMetrics,
+}
+
+// Always behind `Rc<CachedFont>`, so the size difference costs nothing.
+#[allow(clippy::large_enum_variant)]
+enum FontFace<'a> {
+    TrueType(shaping::ShapingFace<'a>),
+    Standard(&'static StandardFont),
 }
 
 #[derive(Default)]
@@ -789,7 +797,7 @@ struct FontCache<'a> {
 }
 
 /// `(family, style, font)` entry of [`FontCache::by_style`].
-type FontForStyle<'a> = (String, FontStyle, Option<Rc<CachedFont<'a>>>);
+type FontForStyle<'a> = (String, FontStyle, Rc<CachedFont<'a>>);
 
 /// `(font id, font size bits, character spacing bits)`: shaped runs are cached per key.
 type RunKey = (usize, u32, u32);
@@ -1681,12 +1689,10 @@ impl<'a> LayoutEngine<'a> {
     fn inline_items(
         &self,
         runs: &[(String, ResolvedStyle)],
-        fonts: &[Option<Rc<CachedFont<'a>>>],
+        fonts: &[Rc<CachedFont<'a>>],
     ) -> Vec<InlineItem> {
-        let width_of = |text: &str, run: usize| {
-            self.shaped_run(text, &runs[run].1, fonts[run].as_ref())
-                .width
-        };
+        let width_of =
+            |text: &str, run: usize| self.shaped_run(text, &runs[run].1, &fonts[run]).width;
         let mut items: Vec<InlineItem> = Vec::new();
         for (ri, (text, _)) in runs.iter().enumerate() {
             let mut base = 0;
@@ -1886,7 +1892,7 @@ impl<'a> LayoutEngine<'a> {
                     end += 1;
                 }
                 let (text, style) = &runs[run];
-                let font = fonts[run].as_ref();
+                let font = &fonts[run];
                 let span_end = end - 1 == last;
                 let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
                 if span_end {
@@ -1941,9 +1947,8 @@ impl<'a> LayoutEngine<'a> {
         Ok(())
     }
 
-    /// The parsed font for `style` (`None`: no fonts registered at all, so the Standard 14
-    /// approximation is used). Faces are parsed once per engine.
-    fn font_for(&self, style: &ResolvedStyle) -> Result<Option<Rc<CachedFont<'a>>>, PdfMakeError> {
+    /// The font for `style` (see [`FontRegistry::resolve`]). Faces are parsed once per engine.
+    fn font_for(&self, style: &ResolvedStyle) -> Result<Rc<CachedFont<'a>>, PdfMakeError> {
         let font_style = style.font_style();
         // Few distinct (family, style) pairs per document: a short list beats resolving the
         // family and VFS file through two string-keyed maps on every measurement.
@@ -1967,34 +1972,27 @@ impl<'a> LayoutEngine<'a> {
     fn resolve_font_uncached(
         &self,
         style: &ResolvedStyle,
-    ) -> Result<Option<Rc<CachedFont<'a>>>, PdfMakeError> {
-        match self
+    ) -> Result<Rc<CachedFont<'a>>, PdfMakeError> {
+        let source = self
             .fonts
-            .resolve_font(&style.font, style.font_style(), self.vfs)
-        {
-            Ok((_, bytes)) => {
-                let id = bytes.as_ptr() as usize;
-                if let Some(f) = self.font_cache.borrow().faces.get(&id) {
-                    return Ok(Some(f.clone()));
-                }
-                let font = Rc::new(CachedFont {
-                    id,
-                    face: shaping::ShapingFace::new(bytes)?,
-                    metrics: FontMetrics::parse(bytes)?,
-                });
-                self.font_cache.borrow_mut().faces.insert(id, font.clone());
-                Ok(Some(font))
-            }
-            Err(e) => {
-                if self.fonts.get(&style.font).is_none()
-                    && self.fonts.default_family_name().is_none()
-                {
-                    Ok(None)
-                } else {
-                    Err(e)
-                }
-            }
+            .resolve(&style.font, style.font_style(), self.vfs)?;
+        let id = match source {
+            FontSource::File { bytes, .. } => bytes.as_ptr() as usize,
+            FontSource::Standard(font) => font as *const StandardFont as usize,
+        };
+        if let Some(f) = self.font_cache.borrow().faces.get(&id) {
+            return Ok(f.clone());
         }
+        let (face, metrics) = match source {
+            FontSource::File { bytes, .. } => (
+                FontFace::TrueType(shaping::ShapingFace::new(bytes)?),
+                FontMetrics::parse(bytes)?,
+            ),
+            FontSource::Standard(font) => (FontFace::Standard(font), font.metrics()),
+        };
+        let font = Rc::new(CachedFont { id, face, metrics });
+        self.font_cache.borrow_mut().faces.insert(id, font.clone());
+        Ok(font)
     }
 
     /// Shapes `text` as one run; runs of short strings (words) are cached.
@@ -2002,21 +2000,26 @@ impl<'a> LayoutEngine<'a> {
         &self,
         text: &str,
         style: &ResolvedStyle,
-        font: Option<&Rc<CachedFont<'a>>>,
+        font: &Rc<CachedFont<'a>>,
     ) -> Rc<shaping::ShapedRun> {
         let shape = || {
-            Rc::new(shape_text_with_face(
-                text,
-                font.map(|f| &f.face),
-                style.font_size,
-                style.character_spacing,
-            ))
+            Rc::new(match &font.face {
+                FontFace::TrueType(face) => {
+                    shape_text_with_face(text, Some(face), style.font_size, style.character_spacing)
+                }
+                FontFace::Standard(standard) => shaping::shape_text_standard(
+                    text,
+                    standard,
+                    style.font_size,
+                    style.character_spacing,
+                ),
+            })
         };
         if text.len() > MAX_CACHED_RUN_LEN {
             return shape();
         }
         let key = (
-            font.map_or(0, |f| f.id),
+            font.id,
             style.font_size.to_bits(),
             style.character_spacing.to_bits(),
         );
@@ -2046,7 +2049,7 @@ impl<'a> LayoutEngine<'a> {
         &self,
         text: &str,
         style: &ResolvedStyle,
-        font: Option<&Rc<CachedFont<'a>>>,
+        font: &Rc<CachedFont<'a>>,
     ) -> Vec<Rc<shaping::ShapedRun>> {
         if text.len() <= MAX_CACHED_RUN_LEN || shaping::has_rtl(text) {
             return vec![self.shaped_run(text, style, font)];
@@ -2062,7 +2065,7 @@ impl<'a> LayoutEngine<'a> {
         style: &ResolvedStyle,
     ) -> Result<shaping::ShapedRun, PdfMakeError> {
         let font = self.font_for(style)?;
-        let runs = self.segment_runs(text, style, font.as_ref());
+        let runs = self.segment_runs(text, style, &font);
         if let [run] = runs.as_slice() {
             return Ok(shaping::ShapedRun::clone(run));
         }
@@ -2086,18 +2089,12 @@ impl<'a> LayoutEngine<'a> {
         style: &ResolvedStyle,
     ) -> Result<(f32, f32, f32), PdfMakeError> {
         let font = self.font_for(style)?;
-        let (line_h, ascender) = match &font {
-            Some(f) => (
-                f.metrics.line_height_pt(style.font_size, style.line_height),
-                f.metrics.ascender_pt(style.font_size),
-            ),
-            None => (
-                style.font_size * 1.15 * style.line_height,
-                style.font_size * 0.8,
-            ),
-        };
+        let line_h = font
+            .metrics
+            .line_height_pt(style.font_size, style.line_height);
+        let ascender = font.metrics.ascender_pt(style.font_size);
         let width = self
-            .segment_runs(text, style, font.as_ref())
+            .segment_runs(text, style, &font)
             .iter()
             .map(|r| r.width)
             .sum();

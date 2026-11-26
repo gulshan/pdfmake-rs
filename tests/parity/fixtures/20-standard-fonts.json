@@ -1,0 +1,28 @@
+{
+  "pageMargins": [50, 50, 50, 50],
+  "content": [
+    { "text": "AVATAR WAVE Tom's Yacht: “Quoted” – € 12,50 — café à la crème", "font": "Helvetica", "fontSize": 18 },
+    { "text": "Helvetica bold, kerning AV To Ty", "font": "Helvetica", "bold": true, "fontSize": 14 },
+    { "text": "Helvetica oblique and bold oblique", "font": "Helvetica", "italics": true },
+    { "text": "Helvetica bold oblique", "font": "Helvetica", "bold": true, "italics": true },
+    {
+      "font": "Times",
+      "fontSize": 11,
+      "alignment": "justify",
+      "text": "Times Roman, justified: Lorem ipsum dolor sit amet, consectetur adipiscing elit. Vivamus lacinia odio vitae vestibulum vestibulum. Cras venenatis euismod malesuada. Nullam ac erat ante. WAVY AVENUE, Tawny Yellow, P.A. Volta. Final line of the paragraph."
+    },
+    { "text": ["Times ", { "text": "bold ", "bold": true }, { "text": "italic ", "italics": true }, { "text": "bold italic", "bold": true, "italics": true }], "font": "Times", "fontSize": 13 },
+    { "text": "Courier: fixed pitch 0123456789 AVAV", "font": "Courier", "fontSize": 10 },
+    { "text": ["Courier ", { "text": "bold ", "bold": true }, { "text": "oblique ", "italics": true }, { "text": "both", "bold": true, "italics": true }], "font": "Courier" },
+    { "text": ["Helvetica with ", { "text": "abgdp", "font": "Symbol" }, " and ", { "text": "34567", "font": "ZapfDingbats" }], "font": "Helvetica" },
+    {
+      "table": {
+        "widths": ["auto", "*", 80],
+        "body": [
+          [{ "text": "Times", "font": "Times", "bold": true }, { "text": "Wrapped cell text in Helvetica that needs more than one line to fit", "font": "Helvetica" }, { "text": "Courier", "font": "Courier" }]
+        ]
+      }
+    },
+    { "text": "Default font stays Roboto", "fontSize": 9 }
+  ]
+}

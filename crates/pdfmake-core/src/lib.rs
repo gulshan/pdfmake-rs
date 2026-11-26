@@ -5,6 +5,7 @@ pub mod images;
 pub mod layout;
 pub mod model;
 pub mod render;
+pub mod standard_fonts;
 pub mod table_layouts;
 pub mod vfs;
 
@@ -19,7 +20,7 @@ pub use callbacks::{
     CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
     TableNodeInfo,
 };
-pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontStyle};
+pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontSource, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
     Alignment, CallbackId, CallbackRef, Color, ContentInput, ContentNode, ContentObject, Dimension,
@@ -28,6 +29,7 @@ pub use model::{
     PageMargins, PageOrientation, PageSize, PdfPermissions, Style, TableDefinition, TableHeights,
     TableLayoutSpec, TableWidths, UnbreakableOverflowPolicy,
 };
+pub use standard_fonts::StandardFont;
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};
 pub use vfs::VirtualFileSystem;
 

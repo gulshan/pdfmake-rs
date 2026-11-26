@@ -646,7 +646,7 @@ pub(crate) mod tests {
                 .unwrap();
             let start = i + 10;
             let plain = decrypt_data(&key, &rest[start..start + len]).expect("stream decrypts");
-            if plain.windows(2).any(|w| w == b"BT") && plain.windows(2).any(|w| w == b"Tj") {
+            if plain.windows(2).any(|w| w == b"BT") && plain.windows(2).any(|w| w == b"TJ") {
                 found = true;
             }
             rest = &rest[start + len..];

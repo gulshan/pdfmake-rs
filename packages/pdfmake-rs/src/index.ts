@@ -2,7 +2,7 @@
 import type { OutputDocumentBrowser, PdfMakeBrowser, WasmSource } from "./types/index.js";
 import { configApi, generate } from "./core/api.js";
 import { downloadPdf, openWindow, showPdf } from "./core/browser.js";
-import { createEngine, validateArguments } from "./core/engine.js";
+import { PDFMAKE_BROWSER_FONTS, createEngine, validateArguments } from "./core/engine.js";
 import { once, toBase64, toBlob, toDataUrl, toReadableStream } from "./core/output.js";
 import { loadWasm } from "./core/wasm.js";
 
@@ -11,7 +11,7 @@ export { downloadPdf, openPdf } from "./core/browser.js";
 
 /** Creates an independent pdfmake instance with its own fonts, files and settings. */
 export function createPdfMake(): PdfMakeBrowser {
-  const engine = createEngine();
+  const engine = createEngine(PDFMAKE_BROWSER_FONTS);
   let source: WasmSource | undefined;
   const load = () => loadWasm(source);
   const initWasm = (wasmSource?: WasmSource) => {

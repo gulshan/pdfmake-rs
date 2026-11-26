@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use ttf_parser::Face;
 
+use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
 use crate::PdfMakeError;
 
@@ -137,6 +138,13 @@ pub fn measure_text_width(bytes: &[u8], text: &str, font_size: f32) -> Result<f3
     Ok(total_units as f32 * scale)
 }
 
+/// A resolved font: file bytes from the VFS, or one of the standard 14 fonts.
+#[derive(Debug, Clone, Copy)]
+pub enum FontSource<'r, 'v> {
+    File { name: &'r str, bytes: &'v [u8] },
+    Standard(&'static StandardFont),
+}
+
 /// Registry mapping font family names to their `FontFamily` definitions.
 #[derive(Debug, Clone, Default)]
 pub struct FontRegistry {
@@ -196,5 +204,32 @@ impl FontRegistry {
             .get(vfs_name)
             .ok_or_else(|| PdfMakeError::VfsFileNotFound(vfs_name.to_string()))?;
         Ok((vfs_name, bytes))
+    }
+
+    /// Resolves `(family_name, style)` like pdfmake: the family's file for `style` from the
+    /// VFS, else a standard 14 font of that name (`{ normal: "Helvetica" }`). With no fonts
+    /// registered at all, every family resolves to Helvetica.
+    pub fn resolve<'r, 'v>(
+        &'r self,
+        family_name: &str,
+        style: FontStyle,
+        vfs: &'v VirtualFileSystem,
+    ) -> Result<FontSource<'r, 'v>, PdfMakeError> {
+        if self.families.is_empty() {
+            return Ok(FontSource::Standard(StandardFont::helvetica(style)));
+        }
+        let family = self
+            .families
+            .get(family_name)
+            .ok_or_else(|| PdfMakeError::FontNotFound(family_name.to_string()))?;
+        let name = family
+            .resolve(style)
+            .ok_or_else(|| PdfMakeError::FontNotFound(format!("{family_name} ({style:?})")))?;
+        if let Some(bytes) = vfs.get(name) {
+            return Ok(FontSource::File { name, bytes });
+        }
+        StandardFont::by_name(name)
+            .map(FontSource::Standard)
+            .ok_or_else(|| PdfMakeError::VfsFileNotFound(name.to_string()))
     }
 }

@@ -48,6 +48,41 @@ const bytes = pdf.getBuffer(); // Uint8Array (Buffer in Node.js)
 The sync API does not download URLs. Images and fonts must be in the VFS (also under a URL name),
 be `data:` URLs, or (Node.js) be files on disk.
 
+### Fonts
+
+The 14 standard PDF fonts work without font files, measured like pdfkit (WinAnsi characters
+only):
+
+```js
+pdfMake.setFonts({
+  Helvetica: {
+    normal: "Helvetica",
+    bold: "Helvetica-Bold",
+    italics: "Helvetica-Oblique",
+    bolditalics: "Helvetica-BoldOblique",
+  },
+  Times: { normal: "Times-Roman", bold: "Times-Bold", italics: "Times-Italic", bolditalics: "Times-BoldItalic" },
+});
+```
+
+With no fonts registered, documents use Helvetica. Roboto (SIL Open Font License 1.1) ships
+with the package:
+
+| Import                        | Contents                                                                                  |
+| ----------------------------- | ----------------------------------------------------------------------------------------- |
+| `pdfmake-rs/fonts/roboto`     | browsers: URLs of the font files (downloaded by the async API); Node.js: the files' bytes |
+| `pdfmake-rs/fonts/roboto/vfs` | the files embedded as base64 (about 840 KB of JS), for the browser sync API               |
+| `pdfmake-rs/fonts/Roboto/*`   | the `.ttf` files and `OFL.txt`                                                            |
+
+```js
+import roboto from "pdfmake-rs/fonts/roboto";
+pdfMake.addFontContainer(roboto);
+```
+
+Like pdfmake, the browser builds start with a `Roboto` entry pointing at `Roboto-Regular.ttf`
+and friends, so files added with `addVirtualFileSystem` (e.g. from pdfmake's `vfs_fonts.js`)
+are used without `addFonts`; until those files are added, that entry is ignored.
+
 ### Instances and helpers
 
 The default export is one shared instance, like pdfmake's. `createPdfMake()` returns an
@@ -64,7 +99,9 @@ tenants. The browser builds also export `downloadPdf(bytes, name)` and `openPdf(
   (pdfmake returns a pdfkit stream).
 - Node.js: the URL and local access policy warnings are printed once per instance, when a URL or
   local file is first used, instead of on every `createPdf`.
-- `addFontContainer({ standardFonts })` is accepted; the AFM data is ignored.
+- `addFontContainer({ standardFonts })` is accepted; the AFM data is ignored (the standard fonts
+  are built in, in browsers too).
+- With no fonts registered, text is set in Helvetica instead of failing.
 - Some document features are accepted but not rendered yet; see the header of
   `src/types/document.ts`.
 

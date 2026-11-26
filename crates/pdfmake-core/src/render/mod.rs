@@ -7,10 +7,11 @@ use subsetter::GlyphRemapper;
 use ttf_parser::Face;
 
 use crate::callbacks::CallbackResolver;
-use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
+use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{ImageData, ImagePixels};
 use crate::layout::{LayoutResult, PageItem};
 use crate::model::DocumentDefinition;
+use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
 use crate::{CreatePdfOptions, PdfMakeError};
 
@@ -61,6 +62,18 @@ impl pdf_writer::Primitive for RawOperand<'_> {
     }
 }
 
+/// `TJ` adjustment (1/1000 em, positive moves left) turning a glyph's default advance into
+/// the shaped one, rounded to 1/100 unit so f32 noise does not bloat the content stream.
+fn tj_adjust(default: f32, advance: f32, font_size: f32) -> f32 {
+    ((default - advance) / font_size * 100_000.0).round() / 100.0
+}
+
+/// Appends `v` as two uppercase hex digits.
+fn push_hex_u8(buf: &mut Vec<u8>, v: u8) {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    buf.extend_from_slice(&[HEX[(v >> 4) as usize], HEX[(v & 0xF) as usize]]);
+}
+
 /// Appends `v` as four uppercase hex digits.
 fn push_hex_u16(buf: &mut Vec<u8>, v: u16) {
     const HEX: &[u8; 16] = b"0123456789ABCDEF";
@@ -73,7 +86,8 @@ fn push_hex_u16(buf: &mut Vec<u8>, v: u16) {
 }
 
 enum FontKind {
-    Standard14,
+    /// A standard 14 font: not embedded, text in single-byte character codes.
+    Standard(&'static StandardFont),
     Embedded(Box<EmbeddedFont>),
 }
 
@@ -161,16 +175,18 @@ pub fn render_pdf(
                         None => {
                             let pdf_name = format!("F{}", font_list.len() + 1);
                             let font_ref = alloc();
-                            let kind = match fonts.resolve_font(&key.family, key.style, vfs) {
-                                Ok((_, bytes)) => FontKind::Embedded(Box::new(EmbeddedFont {
-                                    bytes: bytes.to_vec(),
-                                    metrics: FontMetrics::parse(bytes)?,
-                                    used_gids: BTreeMap::new(),
-                                    remap: None,
-                                    cids: Vec::new(),
-                                    advances: Vec::new(),
-                                })),
-                                Err(_) => FontKind::Standard14,
+                            let kind = match fonts.resolve(&key.family, key.style, vfs)? {
+                                FontSource::File { bytes, .. } => {
+                                    FontKind::Embedded(Box::new(EmbeddedFont {
+                                        bytes: bytes.to_vec(),
+                                        metrics: FontMetrics::parse(bytes)?,
+                                        used_gids: BTreeMap::new(),
+                                        remap: None,
+                                        cids: Vec::new(),
+                                        advances: Vec::new(),
+                                    }))
+                                }
+                                FontSource::Standard(font) => FontKind::Standard(font),
                             };
                             font_index.insert(key.clone(), font_list.len());
                             font_list.push((
@@ -260,17 +276,14 @@ pub fn render_pdf(
     }
 
     // Write Font objects (subset to the used glyphs)
-    for (key, res) in font_list.iter_mut() {
+    for (_, res) in font_list.iter_mut() {
         match &mut res.kind {
-            FontKind::Standard14 => {
-                let base_font = match key.style {
-                    FontStyle::Normal => "Helvetica",
-                    FontStyle::Bold => "Helvetica-Bold",
-                    FontStyle::Italics => "Helvetica-Oblique",
-                    FontStyle::BoldItalics => "Helvetica-BoldOblique",
-                };
-                pdf.type1_font(res.font_ref)
-                    .base_font(Name(base_font.as_bytes()));
+            FontKind::Standard(font) => {
+                let mut type1 = pdf.type1_font(res.font_ref);
+                type1.base_font(Name(font.name.as_bytes()));
+                if !font.builtin_encoding {
+                    type1.encoding_predefined(Name(b"WinAnsiEncoding"));
+                }
             }
             FontKind::Embedded(font) => {
                 write_embedded_font(&mut pdf, &mut alloc, res.font_ref, font, compress)?;
@@ -431,8 +444,31 @@ pub fn render_pdf(
             }
             content.next_line(span.x, pdf_y);
             match &res.kind {
-                FontKind::Standard14 => {
-                    content.show(Str(span.text.as_bytes()));
+                FontKind::Standard(font) => {
+                    // Like embedded fonts below, with one-byte character codes.
+                    tj.clear();
+                    tj.push(b'[');
+                    let mut open = false;
+                    for g in &span.shaped {
+                        if !open {
+                            tj.push(b'<');
+                            open = true;
+                        }
+                        push_hex_u8(&mut tj, g.gid as u8);
+                        let default = font.width(g.gid as u8) as f32 * span.font_size / 1000.0;
+                        let adjust = tj_adjust(default, g.x_advance, span.font_size);
+                        if adjust.abs() > 0.01 {
+                            tj.extend_from_slice(b"> ");
+                            pdf_writer::Primitive::write(adjust, &mut tj);
+                            tj.push(b' ');
+                            open = false;
+                        }
+                    }
+                    if open {
+                        tj.push(b'>');
+                    }
+                    tj.push(b']');
+                    content.op("TJ").operand(RawOperand(&tj));
                 }
                 FontKind::Embedded(font) => {
                     // TJ with adjustments wherever the shaped advance (kerning, character
@@ -453,7 +489,7 @@ pub fn render_pdf(
                         let default = font.advances.get(gid).copied().unwrap_or(0) as f32
                             * span.font_size
                             / upem;
-                        let adjust = (default - g.x_advance) / span.font_size * 1000.0;
+                        let adjust = tj_adjust(default, g.x_advance, span.font_size);
                         if adjust.abs() > 0.01 {
                             tj.extend_from_slice(b"> ");
                             pdf_writer::Primitive::write(adjust, &mut tj);

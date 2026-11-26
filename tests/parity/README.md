@@ -31,6 +31,12 @@ pnpm bench                                  # 10 runs per document
 node --expose-gc bench.mjs --iterations 3 big
 ```
 
+## Standard font metrics
+
+`gen-standard-fonts.mjs` regenerates `crates/pdfmake-core/src/standard_fonts/data.rs` (widths,
+kerning and WinAnsi mapping of the 14 standard fonts) from the pdfkit that pdfmake uses, so the
+standard fonts measure exactly like pdfmake's.
+
 ## Fixtures
 
 `fixtures/*.json` are document definitions; `fixtures/*.mjs` export one (for generated

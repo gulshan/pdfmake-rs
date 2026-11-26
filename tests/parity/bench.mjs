@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
-import { prepare, repoRoot, roboto, work } from "./prepare.mjs";
+import { prepare, repoRoot, roboto, standardFonts, work } from "./prepare.mjs";
 
 const require = createRequire(import.meta.url);
 const args = process.argv.slice(2);
@@ -72,7 +72,7 @@ const cold = {};
 {
   const t0 = performance.now();
   const pdfmake = require("pdfmake");
-  pdfmake.setFonts({ Roboto: roboto });
+  pdfmake.setFonts({ Roboto: roboto, ...standardFonts });
   pdfmake.setUrlAccessPolicy(() => true);
   pdfmake.setLocalAccessPolicy(() => true);
   cold.pdfmake = { load: performance.now() - t0 };
@@ -92,7 +92,7 @@ const cold = {};
   const vfs = {};
   for (const file of Object.values(fontMap)) vfs[file] = new Uint8Array(fs.readFileSync(path.join(fontsDir, file)));
   pdfMake.addVirtualFileSystem(vfs);
-  pdfMake.addFonts({ Roboto: fontMap });
+  pdfMake.addFonts({ Roboto: fontMap, ...standardFonts });
   cold.wasm = { load: tInit - t0, fonts: performance.now() - tInit };
   const render = (doc) => pdfMake.createPdf(doc).getBuffer();
   for (const name of names) {

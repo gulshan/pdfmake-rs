@@ -1,12 +1,6 @@
 {
   "$schema": "./node_modules/oxlint/configuration_schema.json",
-  "plugins": [
-    "typescript",
-    "unicorn",
-    "oxc",
-    "import",
-    "vitest"
-  ],
+  "plugins": ["typescript", "unicorn", "oxc", "import", "vitest"],
   "categories": {
     "correctness": "error",
     "suspicious": "warn"
@@ -19,9 +13,5 @@
     "browser": true,
     "node": true
   },
-  "ignorePatterns": [
-    "**/dist/**",
-    "packages/pdfmake-rs/src/wasm/**",
-    "tests/parity/.work/**"
-  ]
+  "ignorePatterns": ["**/dist/**", "packages/pdfmake-rs/src/wasm/**", "tests/parity/.work/**"]
 }

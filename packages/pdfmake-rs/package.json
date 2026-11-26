@@ -47,13 +47,28 @@
       "types": "./dist/node-sync.d.ts",
       "default": "./dist/node-sync.js"
     },
+    "./fonts/roboto": {
+      "node": {
+        "types": "./dist/fonts/roboto-node.d.ts",
+        "default": "./dist/fonts/roboto-node.js"
+      },
+      "default": {
+        "types": "./dist/fonts/roboto.d.ts",
+        "default": "./dist/fonts/roboto.js"
+      }
+    },
+    "./fonts/roboto/vfs": {
+      "types": "./dist/fonts/roboto-vfs.d.ts",
+      "default": "./dist/fonts/roboto-vfs.js"
+    },
+    "./fonts/Roboto/*": "./dist/fonts/Roboto/*",
     "./wasm": "./dist/wasm/pdfmake_wasm_bg.wasm",
     "./package.json": "./package.json"
   },
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:lite": "node scripts/build-wasm.mjs --no-svg",
-    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && node scripts/copy-wasm.mjs",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && node scripts/copy-assets.mjs",
     "test": "vitest run && tsc -p test/types/tsconfig.json",
     "test:types": "tsc -p test/types/tsconfig.json"
   },

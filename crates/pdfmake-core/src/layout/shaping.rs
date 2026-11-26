@@ -6,6 +6,8 @@ use rustybuzz::{
 use unicode_bidi::BidiInfo;
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
+use crate::fonts::FontStyle;
+use crate::standard_fonts::StandardFont;
 use crate::PdfMakeError;
 
 /// A shaped glyph with PDF-point positioning.
@@ -42,7 +44,7 @@ pub struct ShapedRun {
 }
 
 /// Shapes `text` using `rustybuzz` and `unicode-bidi` when font bytes are available,
-/// or falls back to approximate metrics for Standard 14 Helvetica.
+/// or with Helvetica's metrics when `font_bytes` is `None`.
 pub fn shape_text(
     text: &str,
     font_bytes: Option<&[u8]>,
@@ -138,7 +140,7 @@ impl<'a> ShapingFace<'a> {
     }
 }
 
-/// [`shape_text`] with an already parsed face (`None`: Standard 14 approximation).
+/// [`shape_text`] with an already parsed face (`None`: Helvetica).
 pub fn shape_text_with_face(
     text: &str,
     face: Option<&ShapingFace<'_>>,
@@ -158,14 +160,14 @@ pub fn shape_text_with_face(
     let has_rtl = bidi.as_ref().is_some_and(|b| b.has_rtl());
 
     let Some(face) = face else {
-        let char_count = text.chars().count();
-        let width = char_count as f32 * font_size * 0.52
-            + (char_count.saturating_sub(1) as f32) * character_spacing;
-        return ShapedRun {
-            glyphs: Vec::new(),
-            width,
-            is_rtl: has_rtl,
-        };
+        let mut run = shape_text_standard(
+            text,
+            StandardFont::helvetica(FontStyle::Normal),
+            font_size,
+            character_spacing,
+        );
+        run.is_rtl = has_rtl;
+        return run;
     };
 
     let upem = face.units_per_em().max(1) as f32;
@@ -212,6 +214,46 @@ pub fn shape_text_with_face(
         glyphs,
         width: total_width.max(0.0),
         is_rtl: has_rtl,
+    }
+}
+
+/// Measures `text` in a standard 14 font like pdfkit: each encodable character advances by
+/// its width plus the kerning with the next character, plus `character_spacing`. Glyph ids
+/// are character codes; characters the font cannot encode are skipped (pdfkit measures them
+/// as zero-width `.notdef`).
+pub fn shape_text_standard(
+    text: &str,
+    font: &StandardFont,
+    font_size: f32,
+    character_spacing: f32,
+) -> ShapedRun {
+    let scale = font_size / 1000.0;
+    let mut glyphs = Vec::with_capacity(text.len());
+    let mut width = 0.0f32;
+    let mut chars = text.chars().peekable();
+    while let Some(ch) = chars.next() {
+        let Some(code) = font.encode(ch) else {
+            continue;
+        };
+        let kern = chars
+            .peek()
+            .and_then(|&next| font.encode(next))
+            .map_or(0, |next| font.kern(code, next));
+        let x_advance = (font.width(code) as i32 + kern as i32) as f32 * scale + character_spacing;
+        glyphs.push(ShapedGlyph {
+            gid: code as u16,
+            x_advance,
+            x_offset: 0.0,
+            y_offset: 0.0,
+            ch,
+            cluster_text: None,
+        });
+        width += x_advance;
+    }
+    ShapedRun {
+        glyphs,
+        width: width.max(0.0),
+        is_rtl: false,
     }
 }
 

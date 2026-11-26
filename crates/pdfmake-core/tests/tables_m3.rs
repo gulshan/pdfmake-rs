@@ -126,7 +126,7 @@ fn dont_break_rows_moves_row_to_next_page() {
         .map(|i| ContentNode::Text(format!("line {i}")))
         .collect();
     let mut body = Vec::new();
-    for i in 0..40 {
+    for i in 0..45 {
         body.push(vec![ContentNode::Text(format!("filler {i}"))]);
     }
     body.push(vec![ContentNode::Array(tall_cell)]);

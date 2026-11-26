@@ -67,8 +67,8 @@ fn columns_and_lists_layout() {
 
 #[test]
 fn unbreakable_block_moves_to_next_page_and_errors_on_overflow() {
-    // Fill ~85% of page 1, then add an unbreakable stack of 15 lines
-    let mut nodes: Vec<ContentNode> = (0..45)
+    // Fill ~87% of page 1 (60 Helvetica lines of 11.1pt), then add an unbreakable stack of 15 lines
+    let mut nodes: Vec<ContentNode> = (0..60)
         .map(|i| ContentNode::Text(format!("Filler line {i}")))
         .collect();
     let block_lines: Vec<ContentNode> = (0..15)

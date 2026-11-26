@@ -2,7 +2,7 @@
 import type { OutputDocumentBrowserSync, PdfMakeBrowserSync } from "./types/index.js";
 import { configApi, generateSync } from "./core/api.js";
 import { downloadPdf, openWindow, showPdf } from "./core/browser.js";
-import { createEngine, validateArguments } from "./core/engine.js";
+import { PDFMAKE_BROWSER_FONTS, createEngine, validateArguments } from "./core/engine.js";
 import { once, toBase64, toBlob, toDataUrl } from "./core/output.js";
 import { isWasmLoaded, loadWasm, loadWasmSync } from "./core/wasm.js";
 
@@ -19,7 +19,7 @@ function requireWasm(): void {
 
 /** Creates an independent pdfmake instance with its own fonts, files and settings. */
 export function createPdfMake(): PdfMakeBrowserSync {
-  const engine = createEngine();
+  const engine = createEngine(PDFMAKE_BROWSER_FONTS);
   const createPdf: PdfMakeBrowserSync["createPdf"] = (docDefinition, options): OutputDocumentBrowserSync => {
     validateArguments(docDefinition, options);
     const pdf = once(

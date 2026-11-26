@@ -30,6 +30,14 @@ const substitute = (v) =>
 /** pdfmake's bundled Roboto: `{ normal: <abs path>, bold: ..., ... }`. */
 export const roboto = require("pdfmake/fonts/Roboto.js").Roboto;
 
+/** pdfmake's standard 14 font families (`{ Helvetica: { normal: "Helvetica", ... } }`, ...). */
+export const standardFonts = Object.assign(
+  {},
+  ...["Courier", "Helvetica", "Times", "Symbol", "ZapfDingbats"].map((name) =>
+    require(`pdfmake/standard-fonts/${name}.js`),
+  ),
+);
+
 /**
  * Loads fixtures (optionally filtered by name) plus `extra` docs, writes them to
  * `<workDir>/docs/<name>.json` and the fonts to `<workDir>/fonts`.
@@ -67,7 +75,7 @@ export async function prepare({ workDir = work, filter, extra = {} } = {}) {
     fs.copyFileSync(file, path.join(fontsDir, path.basename(file)));
     fontMap[style] = path.basename(file);
   }
-  fs.writeFileSync(path.join(fontsDir, "fonts.json"), JSON.stringify({ Roboto: fontMap }));
+  fs.writeFileSync(path.join(fontsDir, "fonts.json"), JSON.stringify({ Roboto: fontMap, ...standardFonts }));
 
   return { docs, docsDir, fontsDir, fontMap };
 }

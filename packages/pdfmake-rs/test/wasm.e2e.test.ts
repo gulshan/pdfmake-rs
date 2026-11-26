@@ -16,6 +16,11 @@ const PNG_1X1 = Uint8Array.from(
 );
 
 const latin1 = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
+/** Text shown with `TJ` in single-byte (standard 14) fonts, one line per operator. */
+const shownText = (pdf: string) =>
+  [...pdf.matchAll(/\[(.*?)\] TJ/g)]
+    .map((m) => [...m[1].matchAll(/<([0-9A-F]+)>/g)].map((h) => Buffer.from(h[1], "hex").toString("latin1")).join(""))
+    .join("\n");
 const pageCount = (pdf: string) => (pdf.match(/\/Type \/Page(?!s)/g) ?? []).length;
 
 describe.skipIf(!built)("wasm end-to-end", () => {
@@ -47,8 +52,8 @@ describe.skipIf(!built)("wasm end-to-end", () => {
       [1, 2],
       [2, 2],
     ]);
-    expect(pdf).toContain("(Page 2 of 2)");
-    expect(pdf).toContain("(static footer)");
+    expect(shownText(pdf)).toContain("Page 2 of 2");
+    expect(shownText(pdf)).toContain("static footer");
     expect(progress.at(-1)).toBe(1);
     expect(await out.getDataUrl()).toMatch(/^data:application\/pdf;base64,JVBERi0/);
   });

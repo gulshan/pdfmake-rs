@@ -33,6 +33,13 @@ export interface Engine {
   /** Fonts with byte sources replaced by VFS names, as sent to Rust. */
   fontFiles: Record<string, Record<string, string>>;
   fontsChanged: boolean;
+  /**
+   * Families from the entry point's default dictionary (pdfmake's browser default: Roboto)
+   * that the user has not replaced. They are only used when their files are in the VFS.
+   */
+  defaultFamilies: Set<string>;
+  /** Family names last sent to the WebAssembly instance. */
+  sentFamilies: string;
   /** The object last assigned to `pdfMake.vfs`. */
   vfs: TVirtualFileSystem;
   tableLayouts: Record<string, CustomTableLayout>;
@@ -45,13 +52,26 @@ export interface Engine {
   warn: ((key: string, message: string) => void) | null;
 }
 
-export function createEngine(): Engine {
-  return {
+/** pdfmake's default font dictionary in browsers, for files from its `vfs_fonts.js`. */
+export const PDFMAKE_BROWSER_FONTS: TFontDictionary = {
+  Roboto: {
+    normal: "Roboto-Regular.ttf",
+    bold: "Roboto-Medium.ttf",
+    italics: "Roboto-Italic.ttf",
+    bolditalics: "Roboto-MediumItalic.ttf",
+  },
+};
+
+/** `defaultFonts`: registered like pdfmake's, but only used once their files are added. */
+export function createEngine(defaultFonts: TFontDictionary = {}): Engine {
+  const engine: Engine = {
     instance: null,
     pending: new Map(),
     fonts: {},
     fontFiles: {},
     fontsChanged: false,
+    defaultFamilies: new Set(),
+    sentFamilies: "",
     vfs: {},
     tableLayouts: {},
     progressCallback: null,
@@ -61,6 +81,9 @@ export function createEngine(): Engine {
     loaded: new Map(),
     warn: null,
   };
+  addFonts(engine, defaultFonts);
+  engine.defaultFamilies = new Set(Object.keys(defaultFonts));
+  return engine;
 }
 
 // ---------------------------------------------------------------- virtual file system
@@ -109,6 +132,7 @@ export function addFonts(engine: Engine, fonts: TFontDictionary): void {
   engine.fonts = { ...engine.fonts, ...fonts };
   for (const [family, sources] of Object.entries(fonts)) {
     engine.fontFiles[family] = fontFileNames(engine, family, { ...sources });
+    engine.defaultFamilies.delete(family);
   }
   engine.fontsChanged = true;
 }
@@ -116,6 +140,7 @@ export function addFonts(engine: Engine, fonts: TFontDictionary): void {
 export function setFonts(engine: Engine, fonts: TFontDictionary): void {
   engine.fonts = {};
   engine.fontFiles = {};
+  engine.defaultFamilies.clear();
   addFonts(engine, fonts);
 }
 
@@ -276,9 +301,20 @@ function instance(engine: Engine): WasmPdfMake {
     engine.instance.addVfsFile(name, bytes);
   }
   engine.pending.clear();
-  if (engine.fontsChanged) {
-    engine.instance.setFonts(engine.fontFiles);
+  // Default families without their files stay out, so documents fall back to the other
+  // registered fonts (or Helvetica) instead of failing on a missing file.
+  const fonts = { ...engine.fontFiles };
+  for (const family of engine.defaultFamilies) {
+    const normal = fonts[family]?.normal;
+    if (normal !== undefined && !hasFile(engine, normal)) {
+      delete fonts[family];
+    }
+  }
+  const families = Object.keys(fonts).join(" ");
+  if (engine.fontsChanged || families !== engine.sentFamilies) {
+    engine.instance.setFonts(fonts);
     engine.fontsChanged = false;
+    engine.sentFamilies = families;
   }
   return engine.instance;
 }

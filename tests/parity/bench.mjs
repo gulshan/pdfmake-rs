@@ -7,7 +7,7 @@
 // serialization (WASM facade) are inside it, since they are part of the real call.
 //
 // Usage: node bench.mjs [--iterations N] [--budget-ms MS] [name-filter]
-//   (requires `pnpm build:wasm && pnpm build` in packages/pdfmake-ts)
+//   (requires `pnpm build:wasm && pnpm build` in packages/pdfmake-rs)
 import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
@@ -81,7 +81,7 @@ const cold = {};
 
 // ---------------------------------------------------------------- pdfmake-rs WASM (TS facade)
 {
-  const pkg = path.join(repoRoot, "packages", "pdfmake-ts", "dist");
+  const pkg = path.join(repoRoot, "packages", "pdfmake-rs", "dist");
   const t0 = performance.now();
   const pdfMake = (await import(pathToFileURL(path.join(pkg, "index.js")).href)).default;
   await pdfMake.initWasm(fs.readFileSync(path.join(pkg, "wasm", "pdfmake_wasm_bg.wasm")));

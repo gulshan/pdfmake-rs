@@ -3,6 +3,10 @@ name = "pdfmake-core"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
+rust-version.workspace = true
+description = "pdfmake-compatible PDF generation from JSON document definitions"
+keywords = ["pdf", "pdfmake", "layout"]
+categories = ["text-processing"]
 
 [features]
 default = ["std", "svg"]

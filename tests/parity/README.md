@@ -22,7 +22,7 @@ Outputs go to `.work/` (`js/`, `rs/` PDFs, `diff/` PNGs, `report.json`).
 ## Benchmark
 
 `bench.mjs` times pdfmake 0.3.15, pdfmake-rs through the TS facade + WASM (needs
-`pnpm build:wasm && pnpm build` in `packages/pdfmake-ts`) and the Rust core natively, on every
+`pnpm build:wasm && pnpm build` in `packages/pdfmake-rs`) and the Rust core natively, on every
 fixture plus two large generated documents (`big-text`, `big-table`). Median of N runs after one
 warm-up; results in `.work/bench/results.json`.
 
@@ -36,4 +36,4 @@ node --expose-gc bench.mjs --iterations 3 big
 `fixtures/*.json` are document definitions; `fixtures/*.mjs` export one (for generated
 content). The string `"$PNG"` is replaced with the data URL in `png-dataurl.txt`. Fixtures must
 be JSON-serializable: callbacks (header functions, layout functions, `pageBreakBefore`) are
-covered by the WASM end-to-end tests in `packages/pdfmake-ts/test/wasm.e2e.test.ts`.
+covered by the WASM end-to-end tests in `packages/pdfmake-rs/test/wasm.e2e.test.ts`.

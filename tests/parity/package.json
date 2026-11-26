@@ -4,12 +4,14 @@
   "type": "module",
   "description": "Differential tests: pdfmake-rs vs pdfmake 0.3.15",
   "scripts": {
-    "parity": "node run.mjs"
+    "parity": "node run.mjs",
+    "bench": "node --expose-gc bench.mjs"
   },
   "devDependencies": {
     "@napi-rs/canvas": "0.1.80",
     "pdfjs-dist": "5.4.296",
     "pdfmake": "0.3.15",
+    "pdfmake-rs": "workspace:*",
     "pixelmatch": "7.1.0",
     "pngjs": "7.0.0"
   }

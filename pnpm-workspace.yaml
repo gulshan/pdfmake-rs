@@ -1,0 +1,6 @@
+packages:
+  - packages/*
+  - tests/parity
+
+allowBuilds:
+  esbuild: true

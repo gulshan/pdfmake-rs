@@ -1,0 +1,13 @@
+{
+  "name": "pdfmake-rs-workspace",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.23.0",
+  "scripts": {
+    "build:wasm": "pnpm --filter pdfmake-rs build:wasm",
+    "build": "pnpm --filter pdfmake-rs build",
+    "test": "pnpm --filter pdfmake-rs test",
+    "parity": "pnpm --filter pdfmake-rs-parity parity",
+    "bench": "pnpm --filter pdfmake-rs-parity bench"
+  }
+}

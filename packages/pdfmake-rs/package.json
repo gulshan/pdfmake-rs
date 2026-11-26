@@ -1,5 +1,5 @@
 {
-  "name": "pdfmake",
+  "name": "pdfmake-rs",
   "version": "0.1.0",
   "description": "Drop-in pdfmake browser replacement powered by Rust + WebAssembly",
   "type": "module",
@@ -24,10 +24,5 @@
     "binaryen": "132.0.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
-  },
-  "pnpm": {
-    "onlyBuiltDependencies": [
-      "esbuild"
-    ]
   }
 }

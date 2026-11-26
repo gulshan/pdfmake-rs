@@ -1,4 +1,4 @@
-import type { TVirtualFile } from "./types/index.js";
+import type { TVirtualFile } from "../types/index.js";
 
 function decodeBase64(text: string): Uint8Array {
   const binary = atob(text.replace(/\s+/g, ""));

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { extractCallbacks, type LayoutNodeInfo } from "../src/callbackMap.js";
+import { extractCallbacks, type LayoutNodeInfo } from "../src/core/callbackMap.js";
 
 function node(text: string, page: number): LayoutNodeInfo {
   return {
@@ -79,5 +79,12 @@ describe("extractCallbacks", () => {
     const { invokeCallback } = extractCallbacks({ a: v03, b: v02 });
     expect(invokeCallback(1, { kind: "pageBreak", index: 1, nodes })).toEqual([1, 1, 1]);
     expect(invokeCallback(2, { kind: "pageBreak", index: 1, nodes })).toEqual(["b", 1, 1, 1]);
+  });
+});
+
+describe("extractCallbacks: SVG elements", () => {
+  it("replaces elements given as `svg` with their markup", () => {
+    const { sanitized } = extractCallbacks({ content: [{ svg: { outerHTML: "<svg/>" }, width: 5 }] });
+    expect(sanitized).toEqual({ content: [{ svg: "<svg/>", width: 5 }] });
   });
 });

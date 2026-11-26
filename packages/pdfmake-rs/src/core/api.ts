@@ -1,0 +1,121 @@
+// The pdfmake-compatible API object, built from engine functions. Each entry point adds
+// `createPdf` (and its own extras) to what `configApi` returns.
+import type {
+  CreatePdfOptions,
+  PdfMakeConfig,
+  TDocumentDefinitions,
+  TFontDictionary,
+  TVirtualFileSystem,
+  WasmSource,
+} from "../types/index.js";
+import * as engines from "./engine.js";
+import type { Engine, Rendered } from "./engine.js";
+import { registerProtocol, setConcurrency, unregisterProtocol } from "./urlResolver.js";
+import type { ResourceRefs } from "./resources.js";
+
+/** Reads files a document refers to from disk (Node.js only). */
+export type LocalFileLoader = (engine: Engine, resources: ResourceRefs, held: string[]) => void;
+
+export function configApi(engine: Engine, initWasm: (source?: WasmSource) => Promise<void>): PdfMakeConfig {
+  return {
+    get fonts(): TFontDictionary {
+      return engine.fonts;
+    },
+    set fonts(fonts: TFontDictionary) {
+      engines.setFonts(engine, fonts ?? {});
+    },
+    get vfs(): TVirtualFileSystem {
+      return engine.vfs;
+    },
+    set vfs(vfs: TVirtualFileSystem) {
+      engine.vfs = vfs ?? {};
+      engines.addVirtualFileSystem(engine, engine.vfs);
+    },
+    addFontContainer(container) {
+      if (container.vfs) {
+        engines.addVirtualFileSystem(engine, container.vfs);
+      }
+      if (container.fonts) {
+        engines.addFonts(engine, container.fonts);
+      }
+    },
+    addVirtualFileSystem: (vfs) => engines.addVirtualFileSystem(engine, vfs),
+    addFonts: (fonts) => engines.addFonts(engine, fonts),
+    setFonts: (fonts) => engines.setFonts(engine, fonts),
+    clearFonts: () => engines.setFonts(engine, {}),
+    addTableLayouts(layouts) {
+      engine.tableLayouts = { ...engine.tableLayouts, ...layouts };
+    },
+    setTableLayouts(layouts) {
+      engine.tableLayouts = { ...layouts };
+    },
+    clearTableLayouts() {
+      engine.tableLayouts = {};
+    },
+    setProgressCallback(callback) {
+      engine.progressCallback = callback ?? null;
+    },
+    setUrlAccessPolicy(policy) {
+      if (policy != null && typeof policy !== "function") {
+        throw new Error("Parameter 'callback' has an invalid type. Function or undefined expected.");
+      }
+      engine.resolver.policy = policy ?? null;
+    },
+    setUrlResourceCaching(enabled) {
+      if (typeof enabled !== "boolean") {
+        throw new Error("Parameter 'enabled' has an invalid type. Boolean expected.");
+      }
+      engine.urlCaching = enabled;
+      if (!enabled) {
+        engines.clearUrlCache(engine);
+      }
+    },
+    clearUrlResourceCache: () => engines.clearUrlCache(engine),
+    registerUrlProtocol: (protocol, handler) => registerProtocol(engine.resolver, protocol, handler),
+    unregisterUrlProtocol: (protocol) => unregisterProtocol(engine.resolver, protocol),
+    setUrlResourceConcurrency: (limit) => setConcurrency(engine.resolver, limit),
+    initWasm,
+  };
+}
+
+/** Async generation: load the module, download URLs, read local files, render. */
+export async function generate(
+  engine: Engine,
+  docDefinition: TDocumentDefinitions,
+  options: CreatePdfOptions | undefined,
+  openActionAsPrint: boolean,
+  loadWasm: () => Promise<void>,
+  loadLocalFiles?: LocalFileLoader
+): Promise<Rendered> {
+  await loadWasm();
+  const job = engines.prepare(engine, docDefinition, options);
+  const held: string[] = [];
+  try {
+    loadLocalFiles?.(engine, job.resources, held);
+    await engines.downloadUrls(engine, job.resources, held);
+    return engines.render(engine, job, openActionAsPrint);
+  } finally {
+    engines.releaseLoaded(engine, held);
+  }
+}
+
+/** Sync generation: like `generate`, but URLs must already be in the VFS. */
+export function generateSync(
+  engine: Engine,
+  docDefinition: TDocumentDefinitions,
+  options: CreatePdfOptions | undefined,
+  openActionAsPrint: boolean,
+  loadWasm: () => void,
+  loadLocalFiles?: LocalFileLoader
+): Rendered {
+  loadWasm();
+  const job = engines.prepare(engine, docDefinition, options);
+  const held: string[] = [];
+  try {
+    loadLocalFiles?.(engine, job.resources, held);
+    engines.requireUrls(engine, job.resources, held);
+    return engines.render(engine, job, openActionAsPrint);
+  } finally {
+    engines.releaseLoaded(engine, held);
+  }
+}

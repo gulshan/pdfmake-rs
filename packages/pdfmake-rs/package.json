@@ -1,24 +1,67 @@
 {
   "name": "pdfmake-rs",
   "version": "0.1.0",
-  "description": "Drop-in pdfmake browser replacement powered by Rust + WebAssembly",
+  "description": "pdfmake-compatible PDF generation in Rust + WebAssembly, for browsers and Node.js",
+  "license": "MIT",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
   "exports": {
     ".": {
+      "node": {
+        "types": "./dist/node.d.ts",
+        "default": "./dist/node.js"
+      },
+      "default": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.js"
+      }
+    },
+    "./sync": {
+      "node": {
+        "types": "./dist/node-sync.d.ts",
+        "default": "./dist/node-sync.js"
+      },
+      "default": {
+        "types": "./dist/sync.d.ts",
+        "default": "./dist/sync.js"
+      }
+    },
+    "./browser": {
       "types": "./dist/index.d.ts",
-      "import": "./dist/index.js"
-    }
+      "default": "./dist/index.js"
+    },
+    "./browser/sync": {
+      "types": "./dist/sync.d.ts",
+      "default": "./dist/sync.js"
+    },
+    "./node": {
+      "types": "./dist/node.d.ts",
+      "default": "./dist/node.js"
+    },
+    "./node/sync": {
+      "types": "./dist/node-sync.d.ts",
+      "default": "./dist/node-sync.js"
+    },
+    "./wasm": "./dist/wasm/pdfmake_wasm_bg.wasm",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "sideEffects": false,
+  "engines": {
+    "node": ">=20.19.0"
   },
   "scripts": {
     "build:wasm": "node scripts/build-wasm.mjs",
     "build:wasm:lite": "node scripts/build-wasm.mjs --no-svg",
-    "build": "tsc && node scripts/copy-wasm.mjs",
+    "build": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\" && tsc && node scripts/copy-wasm.mjs",
     "test": "vitest run && tsc -p test/types/tsconfig.json",
     "test:types": "tsc -p test/types/tsconfig.json"
   },
   "devDependencies": {
+    "@types/node": "^22.20.7",
     "@types/pdfmake": "^0.3.5",
     "binaryen": "132.0.0",
     "typescript": "^5.7.0",

@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { decodeVirtualFile } from "../src/vfs.js";
+import { decodeVirtualFile } from "../src/core/vfs.js";
 
 describe("decodeVirtualFile", () => {
   it("decodes pdfmake's VFS value forms", () => {

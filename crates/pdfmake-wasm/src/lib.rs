@@ -69,6 +69,12 @@ impl WasmPdfMake {
         self.core.vfs().contains(name)
     }
 
+    /// Removes a file from the virtual file system; returns `true` if it existed.
+    #[wasm_bindgen(js_name = removeVfsFile)]
+    pub fn remove_vfs_file(&mut self, name: &str) -> bool {
+        self.core.vfs_mut().remove(name).is_some()
+    }
+
     /// Clears all entries in the virtual file system.
     #[wasm_bindgen(js_name = clearVfs)]
     pub fn clear_vfs(&mut self) {

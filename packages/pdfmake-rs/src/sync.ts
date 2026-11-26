@@ -1,0 +1,47 @@
+// Browser entry, sync API: `import pdfMake from "pdfmake-rs/sync"`.
+import type { OutputDocumentBrowserSync, PdfMakeBrowserSync } from "./types/index.js";
+import { configApi, generateSync } from "./core/api.js";
+import { downloadPdf, openWindow, showPdf } from "./core/browser.js";
+import { createEngine, validateArguments } from "./core/engine.js";
+import { once, toBase64, toBlob, toDataUrl } from "./core/output.js";
+import { isWasmLoaded, loadWasm, loadWasmSync } from "./core/wasm.js";
+
+export type * from "./types/index.js";
+export { downloadPdf, openPdf } from "./core/browser.js";
+
+function requireWasm(): void {
+  if (!isWasmLoaded()) {
+    throw new Error(
+      "pdfmake-rs/sync: the WebAssembly module is not loaded; call `await pdfMake.initWasm()` or `pdfMake.initWasmSync(bytes)` first"
+    );
+  }
+}
+
+/** Creates an independent pdfmake instance with its own fonts, files and settings. */
+export function createPdfMake(): PdfMakeBrowserSync {
+  const engine = createEngine();
+  const createPdf: PdfMakeBrowserSync["createPdf"] = (docDefinition, options): OutputDocumentBrowserSync => {
+    validateArguments(docDefinition, options);
+    const pdf = once((print) => generateSync(engine, docDefinition, options, print, requireWasm), options?.openActionAsPrint ?? false);
+    const bytes = () => pdf.main().bytes;
+    return {
+      get pageCount() {
+        return pdf.main().pageCount;
+      },
+      getBuffer: bytes,
+      getBase64: () => toBase64(bytes()),
+      getDataUrl: () => toDataUrl(toBase64(bytes())),
+      getBlob: () => toBlob(bytes()),
+      download: (fileName) => downloadPdf(bytes(), fileName),
+      open: (win) => showPdf(openWindow(win), bytes()),
+      print(win) {
+        const target = openWindow(win);
+        showPdf(target, pdf.printable().bytes);
+      },
+    };
+  };
+  return Object.assign(configApi(engine, loadWasm), { initWasmSync: loadWasmSync, createPdf });
+}
+
+const pdfMake: PdfMakeBrowserSync = createPdfMake();
+export default pdfMake;

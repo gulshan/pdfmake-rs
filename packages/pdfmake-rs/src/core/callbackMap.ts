@@ -110,6 +110,9 @@ export function extractCallbacks(
     if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
       return value;
     }
+    if (value !== null && typeof value === "object" && typeof (value as { outerHTML?: unknown }).outerHTML === "string") {
+      return (value as { outerHTML: string }).outerHTML; // an SVG element given as `svg`
+    }
     if (value !== null && typeof value === "object") {
       const out: Record<string, unknown> = {};
       for (const [k, v] of Object.entries(value)) {

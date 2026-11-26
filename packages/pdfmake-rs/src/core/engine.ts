@@ -1,0 +1,296 @@
+// pdfmake-rs engine state and the operations on it, shared by all entry points.
+import type {
+  CreatePdfOptions,
+  CustomTableLayout,
+  FontSource,
+  ProgressCallback,
+  TDocumentDefinitions,
+  TFontDictionary,
+  TVirtualFileSystem,
+} from "../types/index.js";
+import { extractCallbacks } from "./callbackMap.js";
+import { collectResources, type ResourceRefs } from "./resources.js";
+import { createUrlResolver, resolveUrl, type UrlResolver } from "./urlResolver.js";
+import { decodeVirtualFile } from "./vfs.js";
+import { WasmPdfMake } from "./wasm.js";
+
+/** A file the engine loaded for documents (a download or a local file), with its users. */
+interface LoadedFile {
+  refs: number;
+  /** Settles when the bytes are in the VFS. */
+  ready: Promise<void>;
+  done: boolean;
+  url: boolean;
+}
+
+export interface Engine {
+  /** Created on first render, once the WebAssembly module is loaded. */
+  instance: WasmPdfMake | null;
+  /** VFS writes made before `instance` exists. */
+  pending: Map<string, Uint8Array>;
+  /** Fonts as given by the user (returned by `pdfMake.fonts`). */
+  fonts: TFontDictionary;
+  /** Fonts with byte sources replaced by VFS names, as sent to Rust. */
+  fontFiles: Record<string, Record<string, string>>;
+  fontsChanged: boolean;
+  /** The object last assigned to `pdfMake.vfs`. */
+  vfs: TVirtualFileSystem;
+  tableLayouts: Record<string, CustomTableLayout>;
+  progressCallback: ProgressCallback | null;
+  resolver: UrlResolver;
+  urlCaching: boolean;
+  localAccessPolicy: ((path: string) => boolean) | null;
+  loaded: Map<string, LoadedFile>;
+  /** Prints a one-time warning; set by the Node.js entry points. */
+  warn: ((key: string, message: string) => void) | null;
+}
+
+export function createEngine(): Engine {
+  return {
+    instance: null,
+    pending: new Map(),
+    fonts: {},
+    fontFiles: {},
+    fontsChanged: false,
+    vfs: {},
+    tableLayouts: {},
+    progressCallback: null,
+    resolver: createUrlResolver(),
+    urlCaching: false,
+    localAccessPolicy: null,
+    loaded: new Map(),
+    warn: null,
+  };
+}
+
+// ---------------------------------------------------------------- virtual file system
+
+export function writeFile(engine: Engine, name: string, bytes: Uint8Array): void {
+  if (engine.instance) {
+    engine.instance.addVfsFile(name, bytes);
+  } else {
+    engine.pending.set(name, bytes);
+  }
+}
+
+export function hasFile(engine: Engine, name: string): boolean {
+  return engine.pending.has(name) || (engine.instance?.hasVfsFile(name) ?? false);
+}
+
+export function removeFile(engine: Engine, name: string): void {
+  engine.pending.delete(name);
+  engine.instance?.removeVfsFile(name);
+}
+
+export function addVirtualFileSystem(engine: Engine, vfs: TVirtualFileSystem): void {
+  for (const [name, file] of Object.entries(vfs)) {
+    writeFile(engine, name, decodeVirtualFile(file));
+  }
+}
+
+// ---------------------------------------------------------------- fonts
+
+/** Stores byte font sources in the VFS and returns the family with file names only. */
+function fontFileNames(engine: Engine, family: string, sources: Record<string, FontSource | undefined>) {
+  const names: Record<string, string> = {};
+  for (const [style, source] of Object.entries(sources)) {
+    if (typeof source === "string") {
+      names[style] = source;
+    } else if (source) {
+      const name = `@pdfmake-rs/fonts/${family}/${style}`;
+      writeFile(engine, name, source instanceof Uint8Array ? source : new Uint8Array(source));
+      names[style] = name;
+    }
+  }
+  return names;
+}
+
+export function addFonts(engine: Engine, fonts: TFontDictionary): void {
+  engine.fonts = { ...engine.fonts, ...fonts };
+  for (const [family, sources] of Object.entries(fonts)) {
+    engine.fontFiles[family] = fontFileNames(engine, family, { ...sources });
+  }
+  engine.fontsChanged = true;
+}
+
+export function setFonts(engine: Engine, fonts: TFontDictionary): void {
+  engine.fonts = {};
+  engine.fontFiles = {};
+  addFonts(engine, fonts);
+}
+
+// ---------------------------------------------------------------- loaded files
+
+/** Marks `name` as used by one more document if the engine loaded it (it may still be downloading). */
+function reuseLoaded(engine: Engine, name: string, held: string[]): LoadedFile | undefined {
+  const file = engine.loaded.get(name);
+  if (file) {
+    file.refs++;
+    held.push(name);
+  }
+  return file;
+}
+
+/** Records a file loaded for a document; `ready` settles when its bytes are in the VFS. */
+export function trackLoaded(engine: Engine, name: string, url: boolean, held: string[], ready?: Promise<Uint8Array>): void {
+  const file: LoadedFile = { refs: 1, ready: Promise.resolve(), done: ready === undefined, url };
+  if (ready) {
+    file.ready = ready.then(
+      (bytes) => {
+        writeFile(engine, name, bytes);
+        file.done = true;
+      },
+      (error: unknown) => {
+        if (engine.loaded.get(name) === file) {
+          engine.loaded.delete(name);
+        }
+        throw error;
+      }
+    );
+  }
+  engine.loaded.set(name, file);
+  held.push(name);
+}
+
+/** Releases files used by a finished document; unused ones leave the VFS unless cached. */
+export function releaseLoaded(engine: Engine, held: string[]): void {
+  for (const name of held) {
+    const file = engine.loaded.get(name);
+    if (!file || --file.refs > 0 || (file.url && file.done && engine.urlCaching)) {
+      continue;
+    }
+    engine.loaded.delete(name);
+    removeFile(engine, name);
+  }
+}
+
+/** Forgets downloaded URLs that no document is using. */
+export function clearUrlCache(engine: Engine): void {
+  for (const [name, file] of engine.loaded) {
+    if (file.url && file.refs === 0) {
+      engine.loaded.delete(name);
+      removeFile(engine, name);
+    }
+  }
+}
+
+/** Downloads the URLs a document needs that are not in the VFS yet. */
+export async function downloadUrls(engine: Engine, refs: ResourceRefs, held: string[]): Promise<void> {
+  const waits: Promise<void>[] = [];
+  for (const { url, headers } of refs.urls) {
+    const loaded = reuseLoaded(engine, url, held);
+    if (loaded) {
+      waits.push(loaded.ready);
+    } else if (!hasFile(engine, url)) {
+      if (!engine.resolver.policy) {
+        engine.warn?.("url", "No URL access policy defined. Consider using setUrlAccessPolicy() to restrict external resource downloads.");
+      }
+      trackLoaded(engine, url, true, held, resolveUrl(engine.resolver, url, headers));
+      waits.push(engine.loaded.get(url)!.ready);
+    }
+  }
+  await Promise.all(waits);
+}
+
+/** Sync API: URLs must already be in the VFS (added by the user or cached). */
+export function requireUrls(engine: Engine, refs: ResourceRefs, held: string[]): void {
+  const missing: string[] = [];
+  for (const { url } of refs.urls) {
+    const loaded = engine.loaded.get(url);
+    if (loaded?.done) {
+      reuseLoaded(engine, url, held);
+    } else if (!hasFile(engine, url)) {
+      missing.push(url);
+    }
+  }
+  if (missing.length > 0) {
+    throw new Error(
+      `The sync API cannot download URLs; add these files with addVirtualFileSystem() or use the async API: ${missing.join(", ")}`
+    );
+  }
+}
+
+/** Uses a previously loaded local file, or reports that it must be read. */
+export function needsLocalFile(engine: Engine, path: string, held: string[]): boolean {
+  if (reuseLoaded(engine, path, held)) {
+    return false;
+  }
+  return !hasFile(engine, path);
+}
+
+// ---------------------------------------------------------------- rendering
+
+/** A document ready to render: callbacks replaced by ids, resources listed. */
+export interface Job {
+  doc: unknown;
+  tableLayouts: Record<string, unknown>;
+  invokeCallback: (id: number, payload: unknown) => unknown;
+  progressCallback: ProgressCallback | null;
+  resources: ResourceRefs;
+}
+
+export interface Rendered {
+  bytes: Uint8Array;
+  pageCount: number;
+}
+
+const isObject = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+/** Validates arguments like pdfmake does (synchronously, in `createPdf`). */
+export function validateArguments(docDefinition: unknown, options: unknown): void {
+  if (!isObject(docDefinition)) {
+    throw new Error("Parameter 'docDefinition' has an invalid type. Object expected.");
+  }
+  if (options !== undefined && !isObject(options)) {
+    throw new Error("Parameter 'options' has an invalid type. Object expected.");
+  }
+}
+
+export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Job {
+  const { sanitized, sanitizedTableLayouts, invokeCallback } = extractCallbacks(docDefinition, {
+    ...engine.tableLayouts,
+    ...options?.tableLayouts,
+  });
+  return {
+    doc: sanitized,
+    tableLayouts: sanitizedTableLayouts,
+    invokeCallback,
+    progressCallback: options?.progressCallback ?? engine.progressCallback,
+    resources: collectResources(sanitized, engine.fontFiles),
+  };
+}
+
+function instance(engine: Engine): WasmPdfMake {
+  engine.instance ??= new WasmPdfMake();
+  for (const [name, bytes] of engine.pending) {
+    engine.instance.addVfsFile(name, bytes);
+  }
+  engine.pending.clear();
+  if (engine.fontsChanged) {
+    engine.instance.setFonts(engine.fontFiles);
+    engine.fontsChanged = false;
+  }
+  return engine.instance;
+}
+
+/** Renders a prepared document; the WebAssembly module must be loaded. */
+export function render(engine: Engine, job: Job, openActionAsPrint: boolean): Rendered {
+  const wasm = instance(engine);
+  let output;
+  try {
+    output = wasm.createPdf(
+      job.doc,
+      { openActionAsPrint, tableLayouts: job.tableLayouts },
+      job.invokeCallback,
+      job.progressCallback
+    );
+  } catch (error) {
+    throw error instanceof Error ? error : new Error(String(error));
+  }
+  try {
+    return { bytes: output.bytes(), pageCount: output.pageCount };
+  } finally {
+    output.free();
+  }
+}

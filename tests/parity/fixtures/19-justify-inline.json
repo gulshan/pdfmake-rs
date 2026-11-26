@@ -1,0 +1,73 @@
+{
+  "content": [
+    {
+      "text": "Justified plain text. Lorem ipsum dolor sit amet, consectetur adipiscing elit, sed do eiusmod tempor incididunt ut labore et dolore magna aliqua. Ut enim ad minim veniam, quis nostrud exercitation ullamco laboris nisi ut aliquip ex ea commodo consequat.\nA forced line break above; this line is not stretched.",
+      "alignment": "justify",
+      "margin": [0, 0, 0, 10]
+    },
+    {
+      "text": [
+        "Mixed runs: Duis aute irure dolor in ",
+        { "text": "reprehenderit in voluptate", "bold": true },
+        " velit esse cillum dolore eu fugiat nulla pariatur. Glued runs: pre",
+        { "text": "fix", "italics": true },
+        "ed and multi",
+        { "text": "-", "bold": true },
+        "part words, then ",
+        { "text": "a larger run", "fontSize": 16 },
+        " in the middle of a justified paragraph that wraps over several lines of text."
+      ],
+      "alignment": "justify",
+      "margin": [0, 0, 0, 10]
+    },
+    {
+      "text": [
+        "Inline array with newlines: first line\n",
+        { "text": "second line after a newline", "bold": true },
+        "\n\nafter a blank line, then a long sentence that has to wrap at the right margin of the page."
+      ],
+      "margin": [0, 0, 0, 10]
+    },
+    {
+      "text": [
+        "Right aligned runs: ",
+        { "text": "Sed ut perspiciatis unde omnis iste natus error sit voluptatem", "italics": true },
+        " accusantium doloremque laudantium, totam rem aperiam."
+      ],
+      "alignment": "right",
+      "margin": [0, 0, 0, 10]
+    },
+    {
+      "text": "Centered: Nemo enim ipsam voluptatem quia voluptas sit aspernatur aut odit aut fugit, sed quia consequuntur magni dolores eos qui ratione voluptatem sequi nesciunt.",
+      "alignment": "center",
+      "margin": [0, 0, 0, 10]
+    },
+    {
+      "columns": [
+        {
+          "text": "Justified column: Neque porro quisquam est, qui dolorem ipsum quia dolor sit amet, consectetur, adipisci velit, sed quia non numquam eius modi tempora incidunt.",
+          "alignment": "justify"
+        },
+        {
+          "text": [
+            "Second column ",
+            { "text": "with styled runs", "bold": true },
+            " ut labore et dolore magnam aliquam quaerat voluptatem. Ut enim ad minima veniam."
+          ],
+          "alignment": "justify"
+        }
+      ],
+      "columnGap": 20,
+      "margin": [0, 0, 0, 10]
+    },
+    {
+      "ul": [
+        {
+          "text": "A justified list item that is long enough to wrap: quis autem vel eum iure reprehenderit qui in ea voluptate velit esse quam nihil molestiae consequatur.",
+          "alignment": "justify"
+        },
+        "A plain item"
+      ]
+    }
+  ]
+}

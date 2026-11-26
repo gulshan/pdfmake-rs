@@ -1,4 +1,8 @@
-use rustybuzz::{Direction, Face as BuzzFace, UnicodeBuffer};
+use std::cell::RefCell;
+
+use rustybuzz::{
+    Direction, Face as BuzzFace, GlyphBuffer, Language, Script, ShapePlan, UnicodeBuffer,
+};
 use unicode_bidi::BidiInfo;
 use unicode_linebreak::{linebreaks, BreakOpportunity};
 
@@ -45,47 +49,132 @@ pub fn shape_text(
     font_size: f32,
     character_spacing: f32,
 ) -> Result<ShapedRun, PdfMakeError> {
+    let face = match font_bytes {
+        Some(bytes) => Some(ShapingFace::new(bytes)?),
+        None => None,
+    };
+    Ok(shape_text_with_face(
+        text,
+        face.as_ref(),
+        font_size,
+        character_spacing,
+    ))
+}
+
+/// Whether `text` contains right-to-left characters.
+pub fn has_rtl(text: &str) -> bool {
+    !text.is_ascii() && BidiInfo::new(text, None).has_rtl()
+}
+
+/// UAX #14 segments of `text`: each ends at a break opportunity (a word with its trailing
+/// spaces, as pdfmake splits text into inlines).
+pub fn segments(text: &str) -> impl Iterator<Item = &str> {
+    segment_ranges(text).map(move |r| &text[r])
+}
+
+/// Byte ranges of the [`segments`] of `text`.
+pub fn segment_ranges(text: &str) -> impl Iterator<Item = std::ops::Range<usize>> + '_ {
+    let mut start = 0;
+    linebreaks(text).filter_map(move |(end, _)| {
+        let range = start..end;
+        start = end;
+        (!range.is_empty()).then_some(range)
+    })
+}
+
+/// Whether a line may break between `before` and `after` when they are adjacent
+/// (pdfmake's `noNewLine` check across text nodes).
+pub fn can_break_between(before: &str, after: &str) -> bool {
+    let joined = format!("{before}{after}");
+    let found = linebreaks(&joined).any(|(idx, _)| idx == before.len());
+    found
+}
+
+/// A parsed font plus its shape plans. Parsing the face and building a plan (the OpenType
+/// lookup map) are expensive, so both are reused across calls.
+pub struct ShapingFace<'a> {
+    face: BuzzFace<'a>,
+    /// Plans by segment properties (usually one or two entries).
+    plans: RefCell<Vec<CachedPlan>>,
+}
+
+/// A shape plan with the segment properties it was built for.
+type CachedPlan = (Direction, Script, Option<Language>, ShapePlan);
+
+impl<'a> ShapingFace<'a> {
+    /// Parses font bytes for shaping.
+    pub fn new(bytes: &'a [u8]) -> Result<Self, PdfMakeError> {
+        let face = BuzzFace::from_slice(bytes, 0)
+            .ok_or_else(|| PdfMakeError::InvalidFont("failed to parse font for shaping".into()))?;
+        Ok(Self {
+            face,
+            plans: RefCell::default(),
+        })
+    }
+
+    pub fn units_per_em(&self) -> i32 {
+        self.face.units_per_em()
+    }
+
+    /// Shapes a buffer whose segment properties have been guessed, with a cached plan.
+    fn shape(&self, buf: UnicodeBuffer) -> GlyphBuffer {
+        let (dir, script, lang) = (buf.direction(), buf.script(), buf.language());
+        let find = |plans: &Vec<CachedPlan>| {
+            plans
+                .iter()
+                .position(|(d, s, l, _)| *d == dir && *s == script && *l == lang)
+        };
+        let found = find(&self.plans.borrow());
+        let idx = match found {
+            Some(i) => i,
+            None => {
+                let plan = ShapePlan::new(&self.face, dir, Some(script), lang.as_ref(), &[]);
+                let mut plans = self.plans.borrow_mut();
+                plans.push((dir, script, lang, plan));
+                plans.len() - 1
+            }
+        };
+        rustybuzz::shape_with_plan(&self.face, &self.plans.borrow()[idx].3, buf)
+    }
+}
+
+/// [`shape_text`] with an already parsed face (`None`: Standard 14 approximation).
+pub fn shape_text_with_face(
+    text: &str,
+    face: Option<&ShapingFace<'_>>,
+    font_size: f32,
+    character_spacing: f32,
+) -> ShapedRun {
     if text.is_empty() {
-        return Ok(ShapedRun {
+        return ShapedRun {
             glyphs: Vec::new(),
             width: 0.0,
             is_rtl: false,
-        });
+        };
     }
 
-    let bidi = BidiInfo::new(text, None);
-    let has_rtl = bidi.has_rtl();
+    // Only run the bidi algorithm when the text can contain RTL characters.
+    let bidi = (!text.is_ascii()).then(|| BidiInfo::new(text, None));
+    let has_rtl = bidi.as_ref().is_some_and(|b| b.has_rtl());
 
-    let Some(bytes) = font_bytes else {
+    let Some(face) = face else {
         let char_count = text.chars().count();
         let width = char_count as f32 * font_size * 0.52
             + (char_count.saturating_sub(1) as f32) * character_spacing;
-        return Ok(ShapedRun {
+        return ShapedRun {
             glyphs: Vec::new(),
             width,
             is_rtl: has_rtl,
-        });
+        };
     };
 
-    let face = BuzzFace::from_slice(bytes, 0)
-        .ok_or_else(|| PdfMakeError::InvalidFont("failed to parse font for shaping".into()))?;
     let upem = face.units_per_em().max(1) as f32;
     let scale = font_size / upem;
 
     let mut glyphs = Vec::new();
     let mut total_width = 0.0f32;
 
-    if !has_rtl {
-        shape_segment(
-            &face,
-            text,
-            None,
-            scale,
-            character_spacing,
-            &mut glyphs,
-            &mut total_width,
-        );
-    } else {
+    if let (true, Some(bidi)) = (has_rtl, bidi.as_ref()) {
         // Reorder visual runs per paragraph using unicode-bidi
         for para in &bidi.paragraphs {
             let line = para.range.clone();
@@ -97,7 +186,7 @@ pub fn shape_text(
                     Direction::LeftToRight
                 };
                 shape_segment(
-                    &face,
+                    face,
                     &text[run_range],
                     Some(dir),
                     scale,
@@ -107,17 +196,27 @@ pub fn shape_text(
                 );
             }
         }
+    } else {
+        shape_segment(
+            face,
+            text,
+            None,
+            scale,
+            character_spacing,
+            &mut glyphs,
+            &mut total_width,
+        );
     }
 
-    Ok(ShapedRun {
+    ShapedRun {
         glyphs,
         width: total_width.max(0.0),
         is_rtl: has_rtl,
-    })
+    }
 }
 
 fn shape_segment(
-    face: &BuzzFace<'_>,
+    face: &ShapingFace<'_>,
     text: &str,
     direction: Option<Direction>,
     scale: f32,
@@ -130,7 +229,8 @@ fn shape_segment(
     if let Some(d) = direction {
         buf.set_direction(d);
     }
-    let output = rustybuzz::shape(face, &[], buf);
+    buf.guess_segment_properties();
+    let output = face.shape(buf);
     let infos = output.glyph_infos();
     let positions = output.glyph_positions();
 
@@ -168,7 +268,16 @@ fn shape_segment(
         *total_width += x_adv;
     }
 }
+/// Slack for comparing a sum of segment widths with a width measured in one piece (such as an
+/// `auto` column sized to the same text).
+const WIDTH_EPSILON: f32 = 1e-3;
+
 /// Splits `text` into wrapped lines using UAX #14 (`unicode-linebreak`) break opportunities.
+///
+/// Like pdfmake, the width of a line is the sum of the widths of its segments (a word with its
+/// trailing spaces), and the trailing spaces of the last segment do not count towards the fit
+/// (pdfmake's `trailingCut`). Each segment is measured once, so wrapping is linear in the text
+/// length; `measure_width` is called with segments and runs of trailing whitespace.
 pub fn wrap_text_uax14<F>(
     text: &str,
     max_width: f32,
@@ -184,14 +293,35 @@ where
     let mut lines = Vec::new();
     let mut line_start = 0usize;
     let mut last_fit_end = 0usize;
+    // Width of text[line_start..last_fit_end] (sum of full segment widths).
+    let mut acc = 0.0f32;
+    let mut seg_start = 0usize;
 
     for (break_idx, opp) in linebreaks(text) {
-        let candidate_raw = &text[line_start..break_idx];
-        let candidate_trimmed = candidate_raw.trim_end_matches(['\r', '\n', ' ', '\t']);
+        let seg = &text[seg_start.max(line_start)..break_idx];
+        seg_start = break_idx;
+        // Full width (with trailing spaces) and fitting width (without).
+        let core = seg.trim_end_matches(['\r', '\n']);
+        let trimmed = core.trim_end_matches([' ', '\t']);
+        let full_w = if core.is_empty() {
+            0.0
+        } else {
+            measure_width(core)?
+        };
+        let trailing = &core[trimmed.len()..];
+        let fit_w = if trimmed.is_empty() {
+            0.0
+        } else if trailing.is_empty() {
+            full_w
+        } else {
+            full_w - measure_width(trailing)?
+        };
+        let candidate_trimmed =
+            text[line_start..break_idx].trim_end_matches(['\r', '\n', ' ', '\t']);
 
         if opp == BreakOpportunity::Mandatory {
-            let w = measure_width(candidate_trimmed)?;
-            if w > max_width && last_fit_end > line_start {
+            let w = acc + fit_w;
+            if w > max_width + WIDTH_EPSILON && last_fit_end > line_start {
                 let first = text[line_start..last_fit_end].trim_end_matches([' ', '\t']);
                 lines.push(first.to_string());
                 let rest = text[last_fit_end..break_idx]
@@ -203,11 +333,12 @@ where
             }
             line_start = break_idx;
             last_fit_end = break_idx;
+            acc = 0.0;
             continue;
         }
 
-        let w = measure_width(candidate_trimmed)?;
-        if w > max_width {
+        let w = acc + fit_w;
+        if w > max_width + WIDTH_EPSILON {
             if last_fit_end > line_start {
                 let committed = text[line_start..last_fit_end].trim_end_matches([' ', '\t']);
                 lines.push(committed.to_string());
@@ -222,14 +353,26 @@ where
                 }
                 line_start = next_start.min(break_idx);
                 last_fit_end = break_idx;
+                acc = if line_start == break_idx - seg.len() {
+                    full_w
+                } else {
+                    let rest = text[line_start..break_idx].trim_end_matches(['\r', '\n']);
+                    if rest.is_empty() {
+                        0.0
+                    } else {
+                        measure_width(rest)?
+                    }
+                };
             } else {
                 // Single segment wider than max_width: emit it as-is to avoid infinite loop
                 lines.push(candidate_trimmed.to_string());
                 line_start = break_idx;
                 last_fit_end = break_idx;
+                acc = 0.0;
             }
         } else {
             last_fit_end = break_idx;
+            acc += full_w;
         }
     }
 

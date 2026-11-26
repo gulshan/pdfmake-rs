@@ -10,14 +10,11 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
-import { fileURLToPath, pathToFileURL } from "node:url";
 import { extract } from "./extract.mjs";
+import { prepare, repoRoot, reset, roboto, work } from "./prepare.mjs";
 import { comparePages, renderPages } from "./visual.mjs";
 
 const require = createRequire(import.meta.url);
-const here = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(here, "../..");
-const work = path.join(here, ".work");
 const args = process.argv.slice(2);
 const strict = args.includes("--strict");
 const filter = args.find((a) => !a.startsWith("--"));
@@ -30,55 +27,12 @@ const PASS_RATIO = 0.9;
 const VISUAL_LIMIT = 0.01;
 const visual = !args.includes("--no-visual");
 
-function reset(dir) {
-  fs.rmSync(dir, { recursive: true, force: true });
-  fs.mkdirSync(dir, { recursive: true });
-}
-
 // ---------------------------------------------------------------- prepare inputs
-const png = fs.readFileSync(path.join(here, "png-dataurl.txt"), "utf8").trim();
-const substitute = (v) =>
-  typeof v === "string"
-    ? v === "$PNG"
-      ? png
-      : v
-    : Array.isArray(v)
-      ? v.map(substitute)
-      : v && typeof v === "object"
-        ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, substitute(x)]))
-        : v;
-
-const docsDir = path.join(work, "docs");
-const fontsDir = path.join(work, "fonts");
+const { docs, docsDir, fontsDir } = await prepare({ filter });
 const jsOut = path.join(work, "js");
 const rsOut = path.join(work, "rs");
 const diffDir = path.join(work, "diff");
-[docsDir, fontsDir, jsOut, rsOut, diffDir].forEach(reset);
-
-const fixtureFiles = fs
-  .readdirSync(path.join(here, "fixtures"))
-  .filter((f) => /\.(json|mjs)$/.test(f))
-  .filter((f) => !filter || f.includes(filter))
-  .sort();
-
-const docs = {};
-for (const file of fixtureFiles) {
-  const name = file.replace(/\.(json|mjs)$/, "");
-  const full = path.join(here, "fixtures", file);
-  const doc = file.endsWith(".mjs")
-    ? (await import(pathToFileURL(full).href)).default
-    : JSON.parse(fs.readFileSync(full, "utf8"));
-  docs[name] = substitute(doc);
-  fs.writeFileSync(path.join(docsDir, `${name}.json`), JSON.stringify(docs[name]));
-}
-
-const roboto = require("pdfmake/fonts/Roboto.js").Roboto;
-const fontMap = {};
-for (const [style, file] of Object.entries(roboto)) {
-  fs.copyFileSync(file, path.join(fontsDir, path.basename(file)));
-  fontMap[style] = path.basename(file);
-}
-fs.writeFileSync(path.join(fontsDir, "fonts.json"), JSON.stringify({ Roboto: fontMap }));
+[jsOut, rsOut, diffDir].forEach(reset);
 
 // ---------------------------------------------------------------- render
 const rs = spawnSync(

@@ -19,6 +19,18 @@ node dump.mjs 06-pagination 3   # side-by-side lines of page 3
 
 Outputs go to `.work/` (`js/`, `rs/` PDFs, `diff/` PNGs, `report.json`).
 
+## Benchmark
+
+`bench.mjs` times pdfmake 0.3.15, pdfmake-rs through the TS facade + WASM (needs
+`pnpm build:wasm && pnpm build` in `packages/pdfmake-ts`) and the Rust core natively, on every
+fixture plus two large generated documents (`big-text`, `big-table`). Median of N runs after one
+warm-up; results in `.work/bench/results.json`.
+
+```powershell
+node --expose-gc bench.mjs                  # 10 runs per document
+node --expose-gc bench.mjs --iterations 3 big
+```
+
 ## Fixtures
 
 `fixtures/*.json` are document definitions; `fixtures/*.mjs` export one (for generated

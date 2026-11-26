@@ -668,6 +668,20 @@ impl<'a> LayoutEngine<'a> {
         let content_top = top + ctx.hlw[top_line] + ctx.pt[r];
         let saved_left = self.area_left;
         let saved_width = self.area_width;
+        let saved_reserved = self.reserved_bottom;
+        let saved_offset = self.row_break_offset;
+        self.pages[start_page].break_y = None;
+        // pdfmake `reservedAtBottom`: cell content stops above the row's bottom padding and
+        // line on every page the row covers; `onRowBreak`: on a continuation page it starts
+        // below the row's top padding and its top line, which is the repeated header's bottom
+        // line when the table has header rows.
+        self.reserved_bottom += ctx.pb[r] + ctx.hlw[r + 1];
+        let top_line_w = if ctx.header_rows == 0 {
+            ctx.hlw[r]
+        } else {
+            ctx.hlw[ctx.header_rows]
+        };
+        self.row_break_offset += ctx.pt[r] + top_line_w;
         let mut end = (start_page, content_top);
 
         for &ai in &ctx.grid.row_anchors[r] {
@@ -678,7 +692,12 @@ impl<'a> LayoutEngine<'a> {
             let right = ctx.col_x[a.col + a.col_span] - ctx.pr[a.col + a.col_span - 1];
             self.area_left = left;
             self.area_width = (right - left).max(1.0);
-            self.layout_node(a.node, &ctx.style)?;
+            let laid = self.layout_node(a.node, &ctx.style);
+            if laid.is_err() {
+                self.reserved_bottom = saved_reserved;
+                self.row_break_offset = saved_offset;
+            }
+            laid?;
             let cell_end = (self.current_page, self.cursor_y);
             if a.row_span > 1 {
                 spans.push(ActiveSpan {
@@ -696,6 +715,8 @@ impl<'a> LayoutEngine<'a> {
         }
         self.area_left = saved_left;
         self.area_width = saved_width;
+        self.reserved_bottom = saved_reserved;
+        self.row_break_offset = saved_offset;
 
         if end.0 == start_page {
             end.1 = end.1.max(content_top + ctx.min_heights[r]);
@@ -784,6 +805,10 @@ impl<'a> LayoutEngine<'a> {
             };
             let y1 = if p == bottom.0 {
                 bottom.1
+            } else if let (1, Some(y)) = (a.row_span, self.pages[p].break_y) {
+                // pdfmake: a row split across pages ends where its content left the page,
+                // plus its bottom padding.
+                y + ctx.pb[a.row]
             } else {
                 self.page_bottom(p)
             };

@@ -11,7 +11,7 @@ use crate::callbacks::{
 };
 use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
 use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, ImageStore};
-use crate::layout::shaping::{shape_text, wrap_text_uax14, ShapedGlyph};
+use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
     Alignment, CallbackId, Color, ContentNode, ContentObject, Dimension, DocumentDefinition,
@@ -253,6 +253,9 @@ pub struct LaidOutPage {
     pub items: Vec<PageItem>,
     /// Y where body flow starts on this page (below repeated table headers).
     pub(crate) flow_top: f32,
+    /// Lowest y at which flow left this page for the next one (pdfmake `pageBreak.prevY`);
+    /// reset when a table row starts, so a split row's frame can end below its content.
+    pub(crate) break_y: Option<f32>,
 }
 
 impl LaidOutPage {
@@ -263,6 +266,7 @@ impl LaidOutPage {
             section,
             items: Vec::new(),
             flow_top: margins.top,
+            break_y: None,
         }
     }
 
@@ -731,6 +735,59 @@ struct NodeRecord {
     has_explicit_break: bool,
 }
 
+/// Slack when comparing a line's summed inline widths with the available width (float
+/// rounding against widths measured in one piece, such as an `auto` column).
+const LINE_WIDTH_EPSILON: f32 = 1e-3;
+
+/// A pdfmake inline: one UAX #14 segment (a word with its trailing spaces) of a text run.
+struct InlineWord {
+    run: usize,
+    /// Byte range in the run's text.
+    range: std::ops::Range<usize>,
+    width: f32,
+    /// Width of trailing spaces (`trailingCut`).
+    trailing: f32,
+    /// Width of leading spaces (`leadingCut`).
+    leading: f32,
+    /// No break opportunity before the next inline (`noNewLine`).
+    glue: bool,
+}
+
+enum InlineItem {
+    Word(InlineWord),
+    /// A `\n` in the given run.
+    Break(usize),
+}
+
+struct InlineLine {
+    /// Indices of [`InlineItem::Word`]s.
+    words: Vec<usize>,
+    /// Ended by `\n` or the end of the text (not justified).
+    last_in_paragraph: bool,
+    /// Run whose line height an empty line takes.
+    blank_run: usize,
+}
+
+/// Longest string (bytes) whose shaped run is cached; longer text is shaped word by word.
+const MAX_CACHED_RUN_LEN: usize = 64;
+
+/// A font parsed once per layout engine.
+struct CachedFont<'a> {
+    /// Address of the font bytes (cache key).
+    id: usize,
+    face: shaping::ShapingFace<'a>,
+    metrics: FontMetrics,
+}
+
+#[derive(Default)]
+struct FontCache<'a> {
+    faces: HashMap<usize, Rc<CachedFont<'a>>>,
+    runs: HashMap<RunKey, HashMap<Box<str>, Rc<shaping::ShapedRun>>>,
+}
+
+/// `(font id, font size bits, character spacing bits)`: shaped runs are cached per key.
+type RunKey = (usize, u32, u32);
+
 /// Rollback point for unbreakable blocks and table rows.
 struct Snapshot {
     pages_len: usize,
@@ -772,6 +829,14 @@ struct LayoutEngine<'a> {
     doc_images: Option<&'a HashMap<String, ImageSource>>,
     /// List markers to draw next to the next text line.
     pending_markers: Vec<PendingMarker>,
+    /// Parsed fonts and measured word widths.
+    font_cache: RefCell<FontCache<'a>>,
+    /// Space kept free at the bottom of every page while laying out the cells of a table row
+    /// (its bottom padding and line, pdfmake's `reservedAtBottom`).
+    reserved_bottom: f32,
+    /// Offset from the top of a new page while laying out the cells of a table row (its top
+    /// padding, plus its top line in tables without header rows).
+    row_break_offset: f32,
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -808,6 +873,9 @@ impl<'a> LayoutEngine<'a> {
             images: Rc::default(),
             doc_images: None,
             pending_markers: Vec::new(),
+            font_cache: RefCell::default(),
+            reserved_bottom: 0.0,
+            row_break_offset: 0.0,
         };
         engine.set_geometry(page_size, margins);
         engine
@@ -837,18 +905,24 @@ impl<'a> LayoutEngine<'a> {
         if self.fixed_area {
             return Ok(());
         }
+        let (cp, y) = (self.current_page, self.cursor_y);
+        let leaving = &mut self.pages[cp].break_y;
+        *leaving = Some(leaving.map_or(y, |b| b.max(y)));
         if self.current_page + 1 < self.pages.len() {
             self.current_page += 1;
             self.cursor_y = self.pages[self.current_page].flow_top;
-            return Ok(());
+        } else {
+            self.pages
+                .push(LaidOutPage::new(self.page_size, self.margins, self.section));
+            self.current_page = self.pages.len() - 1;
+            self.cursor_y = self.margins.top;
+            if !self.table_stack.is_empty() && !self.repeating_headers {
+                self.repeat_table_headers()?;
+            }
         }
-        self.pages
-            .push(LaidOutPage::new(self.page_size, self.margins, self.section));
-        self.current_page = self.pages.len() - 1;
-        self.cursor_y = self.margins.top;
-        if !self.table_stack.is_empty() && !self.repeating_headers {
-            self.repeat_table_headers()?;
-        }
+        // pdfmake `onRowBreak`: a table row continuing on this page starts below its top
+        // padding.
+        self.cursor_y += self.row_break_offset;
         Ok(())
     }
 
@@ -856,7 +930,7 @@ impl<'a> LayoutEngine<'a> {
         if self.fixed_area {
             f32::INFINITY
         } else {
-            self.page_size.height - self.margins.bottom
+            self.page_size.height - self.margins.bottom - self.reserved_bottom
         }
     }
 
@@ -866,7 +940,10 @@ impl<'a> LayoutEngine<'a> {
     }
 
     fn at_flow_top(&self) -> bool {
-        (self.cursor_y - self.pages[self.current_page].flow_top).abs() < 0.5
+        let top = self.pages[self.current_page].flow_top;
+        (self.cursor_y - top).abs() < 0.5
+            || (self.row_break_offset > 0.0
+                && (self.cursor_y - top - self.row_break_offset).abs() < 0.5)
     }
 
     /// Breaks to a new page if `h` does not fit (unless already at the top of a page).
@@ -1506,7 +1583,7 @@ impl<'a> LayoutEngine<'a> {
                 for item in items {
                     self.collect_inline_runs(item, style, &mut inline_runs);
                 }
-                self.layout_inline_runs(&inline_runs, style)
+                self.layout_inline_runs(&inline_runs, style, false)
             }
             ContentNode::Object(_) => self.layout_node(node, style),
         }
@@ -1536,102 +1613,349 @@ impl<'a> LayoutEngine<'a> {
         }
     }
 
+    /// Lays out styled text runs the way pdfmake's `LineBreaker` does: the text is split into
+    /// inlines (UAX #14 segments: a word with its trailing spaces, per run), lines are filled
+    /// greedily, trailing spaces of a line's last inline and leading spaces of its first one do
+    /// not count (`trailingCut` / `leadingCut`), inlines joined across runs without a break
+    /// opportunity stay together (`noNewLine`), and justified lines spread the free width
+    /// between inlines. `blank_if_empty`: an empty text still takes one line.
     fn layout_inline_runs(
         &mut self,
         runs: &[(String, ResolvedStyle)],
         para_style: &ResolvedStyle,
+        blank_if_empty: bool,
     ) -> Result<(), PdfMakeError> {
         if runs.is_empty() {
             return Ok(());
         }
-        // Simple inline flow: place spans sequentially on the current line, wrapping when exceeding area_width
-        let mut line_spans: Vec<(String, ResolvedStyle, f32, f32, f32)> = Vec::new();
-        let mut line_w = 0.0f32;
+        let fonts = runs
+            .iter()
+            .map(|(_, s)| self.font_for(s))
+            .collect::<Result<Vec<_>, _>>()?;
+        let metrics = runs
+            .iter()
+            .map(|(_, s)| self.measure_run("", s).map(|(_, h, a)| (h, a)))
+            .collect::<Result<Vec<_>, _>>()?;
+        let width_of = |this: &Self, text: &str, run: usize| {
+            this.shaped_run(text, &runs[run].1, fonts[run].as_ref())
+                .width
+        };
 
-        for (text, style) in runs {
-            for (p_idx, para) in text.split('\n').enumerate() {
-                if p_idx > 0 {
-                    self.flush_inline_line(&line_spans, line_w, para_style)?;
-                    line_spans.clear();
-                    line_w = 0.0;
+        // 1. Inlines and forced line ends.
+        let mut items: Vec<InlineItem> = Vec::new();
+        for (ri, (text, _)) in runs.iter().enumerate() {
+            let mut base = 0;
+            for (pi, piece) in text.split('\n').enumerate() {
+                if pi > 0 {
+                    items.push(InlineItem::Break(ri));
                 }
-                if para.is_empty() {
-                    continue;
+                for r in shaping::segment_ranges(piece) {
+                    let seg = &piece[r.clone()];
+                    let core = seg.trim_end_matches([' ', '\t', '\r']);
+                    let rest = seg.trim_start_matches([' ', '\t']);
+                    items.push(InlineItem::Word(InlineWord {
+                        run: ri,
+                        range: base + r.start..base + r.end,
+                        width: width_of(self, seg, ri),
+                        trailing: if core.len() < seg.len() {
+                            width_of(self, &seg[core.len()..], ri)
+                        } else {
+                            0.0
+                        },
+                        leading: if rest.len() < seg.len() {
+                            width_of(self, &seg[..seg.len() - rest.len()], ri)
+                        } else {
+                            0.0
+                        },
+                        glue: false,
+                    }));
                 }
-                let avail = (self.area_width - line_w).max(1.0);
-                let (full_w, line_h, asc) = self.measure_run(para, style)?;
-                if line_w + full_w <= self.area_width {
-                    line_spans.push((para.to_string(), style.clone(), full_w, line_h, asc));
-                    line_w += full_w;
-                } else {
-                    let wrapped =
-                        wrap_text_uax14(para, avail, |s| Ok(self.measure_run(s, style)?.0))?;
-                    for (w_idx, w_line) in wrapped.into_iter().enumerate() {
-                        if w_idx > 0 {
-                            self.flush_inline_line(&line_spans, line_w, para_style)?;
-                            line_spans.clear();
-                            line_w = 0.0;
-                        }
-                        if !w_line.is_empty() {
-                            let (seg_w, seg_h, seg_asc) = self.measure_run(&w_line, style)?;
-                            line_spans.push((w_line, style.clone(), seg_w, seg_h, seg_asc));
-                            line_w += seg_w;
-                        }
+                base += piece.len() + 1;
+            }
+        }
+        // pdfmake `noNewLine`: no break opportunity between the last word of a run and the
+        // first word of the next one.
+        for i in 1..items.len() {
+            if let (InlineItem::Word(a), InlineItem::Word(b)) = (&items[i - 1], &items[i]) {
+                if a.run != b.run {
+                    let before = &runs[a.run].0[a.range.clone()];
+                    let after = &runs[b.run].0[b.range.clone()];
+                    let glue = !shaping::can_break_between(before, after);
+                    if let InlineItem::Word(a) = &mut items[i - 1] {
+                        a.glue = glue;
                     }
                 }
             }
         }
 
-        if !line_spans.is_empty() {
-            self.flush_inline_line(&line_spans, line_w, para_style)?;
+        // 2. Line breaking.
+        let max_width = self.area_width;
+        let mut lines: Vec<InlineLine> = Vec::new();
+        let mut cur: Vec<usize> = Vec::new();
+        let (mut cur_w, mut leading_cut, mut force_continue) = (0.0f32, 0.0f32, false);
+        for (i, item) in items.iter().enumerate() {
+            match item {
+                InlineItem::Break(run) => {
+                    lines.push(InlineLine {
+                        words: std::mem::take(&mut cur),
+                        last_in_paragraph: true,
+                        blank_run: *run,
+                    });
+                    cur_w = 0.0;
+                    force_continue = false;
+                }
+                InlineItem::Word(w) => {
+                    let fits = cur.is_empty() || force_continue || {
+                        let (mut iw, mut cut) = (w.width, w.trailing);
+                        if w.glue {
+                            for next in &items[i + 1..] {
+                                let InlineItem::Word(n) = next else { break };
+                                iw += n.width;
+                                cut += n.trailing;
+                                if !n.glue {
+                                    break;
+                                }
+                            }
+                        }
+                        cur_w + iw - leading_cut - cut <= max_width + LINE_WIDTH_EPSILON
+                    };
+                    if !fits {
+                        lines.push(InlineLine {
+                            words: std::mem::take(&mut cur),
+                            last_in_paragraph: false,
+                            blank_run: w.run,
+                        });
+                        cur_w = 0.0;
+                    }
+                    if cur.is_empty() {
+                        leading_cut = w.leading;
+                    }
+                    cur.push(i);
+                    cur_w += w.width;
+                    force_continue = w.glue;
+                }
+            }
+        }
+        if !cur.is_empty() {
+            lines.push(InlineLine {
+                words: cur,
+                last_in_paragraph: true,
+                blank_run: 0,
+            });
+        } else if lines.is_empty() && blank_if_empty {
+            lines.push(InlineLine {
+                words: Vec::new(),
+                last_in_paragraph: true,
+                blank_run: 0,
+            });
+        }
+
+        // 3. Placement.
+        let word = |i: usize| match &items[i] {
+            InlineItem::Word(w) => w,
+            InlineItem::Break(_) => unreachable!("lines only hold words"),
+        };
+        for line in &lines {
+            if line.words.is_empty() {
+                let (h, asc) = metrics[line.blank_run];
+                self.ensure_space(h)?;
+                let top = self.cursor_y;
+                self.emit_markers(top, asc)?;
+                self.cursor_y += h;
+                continue;
+            }
+            let words: Vec<&InlineWord> = line.words.iter().map(|&i| word(i)).collect();
+            let (line_h, asc) = words.iter().fold((0.0f32, 0.0f32), |(h, a), w| {
+                let (wh, wa) = metrics[w.run];
+                (h.max(wh), a.max(wa))
+            });
+            let lead = words[0].leading;
+            let last = words.len() - 1;
+            let line_w = words.iter().map(|w| w.width).sum::<f32>() - lead - words[last].trailing;
+            // pdfmake `alignLine`: justification widens the gaps between inlines, except after
+            // an inline glued to the next one and after a whitespace-only first inline.
+            let first_blank = lead > 0.0
+                && runs[words[0].run].0[words[0].range.clone()]
+                    .trim()
+                    .is_empty();
+            let gap_after: Vec<bool> = (0..words.len())
+                .map(|i| i < last && !words[i].glue && !(i == 0 && first_blank))
+                .collect();
+            let gaps = gap_after.iter().filter(|g| **g).count();
+            let extra = if para_style.alignment == Alignment::Justify
+                && !line.last_in_paragraph
+                && gaps > 0
+            {
+                ((self.area_width - line_w) / gaps as f32).max(0.0)
+            } else {
+                0.0
+            };
+            let shift = |i: usize| if gap_after[i] { extra } else { 0.0 };
+            let x0 = match para_style.alignment {
+                Alignment::Left | Alignment::Justify => self.area_left,
+                Alignment::Center => self.area_left + ((self.area_width - line_w) * 0.5).max(0.0),
+                Alignment::Right => self.area_left + (self.area_width - line_w).max(0.0),
+            } - lead;
+
+            self.ensure_space(line_h)?;
+            let line_top = self.cursor_y;
+            self.emit_markers(line_top, asc)?;
+            let y_baseline = self.cursor_y + asc;
+
+            // One span per group of consecutive inlines from the same run.
+            let mut x = x0;
+            let mut k = 0;
+            while k < words.len() {
+                let run = words[k].run;
+                let mut end = k + 1;
+                while end < words.len() && words[end].run == run {
+                    end += 1;
+                }
+                let (text, style) = &runs[run];
+                let font = fonts[run].as_ref();
+                let span_end = end - 1 == last;
+                let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
+                if span_end {
+                    span_text = span_text.trim_end_matches([' ', '\t', '\r']);
+                }
+                let (glyphs, width) = if shaping::has_rtl(span_text) {
+                    let run = self.shape_for_style(span_text, style)?;
+                    (run.glyphs, run.width)
+                } else {
+                    let mut glyphs = Vec::new();
+                    let mut width = 0.0f32;
+                    for (j, w) in words[k..end].iter().enumerate() {
+                        let mut seg = &text[w.range.clone()];
+                        if span_end && k + j == last {
+                            seg = seg.trim_end_matches([' ', '\t', '\r']);
+                        }
+                        let shaped = self.shaped_run(seg, style, font);
+                        let start = glyphs.len();
+                        glyphs.extend_from_slice(&shaped.glyphs);
+                        width += shaped.width;
+                        let gap = shift(k + j);
+                        if gap > 0.0 {
+                            // Justification: widen the gap after this inline.
+                            if let Some(g) = glyphs[start..].last_mut() {
+                                g.x_advance += gap;
+                            }
+                            width += gap;
+                        }
+                    }
+                    (glyphs, width)
+                };
+                self.push_item(PageItem::Text(PositionedSpan {
+                    x,
+                    y_baseline,
+                    width,
+                    height: line_h,
+                    ascender: asc,
+                    text: span_text.to_string(),
+                    shaped: glyphs,
+                    font_name: style.font.clone(),
+                    font_style: style.font_style(),
+                    font_size: style.font_size,
+                    color: style.color,
+                    background: style.background,
+                    decoration: style.decoration.clone(),
+                }));
+                x += (k..end).map(|i| words[i].width + shift(i)).sum::<f32>();
+                k = end;
+            }
+            self.cursor_y += line_h;
         }
         Ok(())
     }
 
-    fn flush_inline_line(
-        &mut self,
-        spans: &[(String, ResolvedStyle, f32, f32, f32)],
-        total_w: f32,
-        para_style: &ResolvedStyle,
-    ) -> Result<(), PdfMakeError> {
-        if spans.is_empty() {
-            return Ok(());
+    /// The parsed font for `style` (`None`: no fonts registered at all, so the Standard 14
+    /// approximation is used). Faces are parsed once per engine.
+    fn font_for(&self, style: &ResolvedStyle) -> Result<Option<Rc<CachedFont<'a>>>, PdfMakeError> {
+        match self
+            .fonts
+            .resolve_font(&style.font, style.font_style(), self.vfs)
+        {
+            Ok((_, bytes)) => {
+                let id = bytes.as_ptr() as usize;
+                if let Some(f) = self.font_cache.borrow().faces.get(&id) {
+                    return Ok(Some(f.clone()));
+                }
+                let font = Rc::new(CachedFont {
+                    id,
+                    face: shaping::ShapingFace::new(bytes)?,
+                    metrics: FontMetrics::parse(bytes)?,
+                });
+                self.font_cache.borrow_mut().faces.insert(id, font.clone());
+                Ok(Some(font))
+            }
+            Err(e) => {
+                if self.fonts.get(&style.font).is_none()
+                    && self.fonts.default_family_name().is_none()
+                {
+                    Ok(None)
+                } else {
+                    Err(e)
+                }
+            }
         }
-        let max_h = spans.iter().map(|s| s.3).fold(0.0f32, f32::max);
-        let max_asc = spans.iter().map(|s| s.4).fold(0.0f32, f32::max);
+    }
 
-        self.ensure_space(max_h)?;
-        let line_top = self.cursor_y;
-        self.emit_markers(line_top, max_asc)?;
-
-        let mut x = match para_style.alignment {
-            Alignment::Left | Alignment::Justify => self.area_left,
-            Alignment::Center => self.area_left + ((self.area_width - total_w) * 0.5).max(0.0),
-            Alignment::Right => self.area_left + (self.area_width - total_w).max(0.0),
+    /// Shapes `text` as one run; runs of short strings (words) are cached.
+    fn shaped_run(
+        &self,
+        text: &str,
+        style: &ResolvedStyle,
+        font: Option<&Rc<CachedFont<'a>>>,
+    ) -> Rc<shaping::ShapedRun> {
+        let shape = || {
+            Rc::new(shape_text_with_face(
+                text,
+                font.map(|f| &f.face),
+                style.font_size,
+                style.character_spacing,
+            ))
         };
-        let y_baseline = self.cursor_y + max_asc;
-
-        for (text, style, w, h, asc) in spans {
-            let shaped = self.shape_for_style(text, style)?;
-            self.push_item(PageItem::Text(PositionedSpan {
-                x,
-                y_baseline,
-                width: *w,
-                height: *h,
-                ascender: *asc,
-                text: text.clone(),
-                shaped: shaped.glyphs,
-                font_name: style.font.clone(),
-                font_style: style.font_style(),
-                font_size: style.font_size,
-                color: style.color,
-                background: style.background,
-                decoration: style.decoration.clone(),
-            }));
-            x += *w;
+        if text.len() > MAX_CACHED_RUN_LEN {
+            return shape();
         }
-        self.cursor_y += max_h;
-        Ok(())
+        let key = (
+            font.map_or(0, |f| f.id),
+            style.font_size.to_bits(),
+            style.character_spacing.to_bits(),
+        );
+        if let Some(run) = self
+            .font_cache
+            .borrow()
+            .runs
+            .get(&key)
+            .and_then(|m| m.get(text))
+        {
+            return run.clone();
+        }
+        let run = shape();
+        self.font_cache
+            .borrow_mut()
+            .runs
+            .entry(key)
+            .or_default()
+            .insert(text.into(), run.clone());
+        run
+    }
+
+    /// Shapes `text` the way pdfmake measures and draws it: word by word (each UAX #14
+    /// segment, a word with its trailing spaces, is shaped once and cached). Short text and
+    /// text with right-to-left characters (which needs bidi reordering) is shaped whole.
+    fn segment_runs(
+        &self,
+        text: &str,
+        style: &ResolvedStyle,
+        font: Option<&Rc<CachedFont<'a>>>,
+    ) -> Vec<Rc<shaping::ShapedRun>> {
+        if text.len() <= MAX_CACHED_RUN_LEN || shaping::has_rtl(text) {
+            return vec![self.shaped_run(text, style, font)];
+        }
+        shaping::segments(text)
+            .map(|seg| self.shaped_run(seg, style, font))
+            .collect()
     }
 
     fn shape_for_style(
@@ -1639,92 +1963,51 @@ impl<'a> LayoutEngine<'a> {
         text: &str,
         style: &ResolvedStyle,
     ) -> Result<shaping::ShapedRun, PdfMakeError> {
-        let font_style = style.font_style();
-        match self.fonts.resolve_font(&style.font, font_style, self.vfs) {
-            Ok((_, bytes)) => {
-                shape_text(text, Some(bytes), style.font_size, style.character_spacing)
-            }
-            Err(e) => {
-                if self.fonts.get(&style.font).is_none()
-                    && self.fonts.default_family_name().is_none()
-                {
-                    shape_text(text, None, style.font_size, style.character_spacing)
-                } else {
-                    Err(e)
-                }
-            }
+        let font = self.font_for(style)?;
+        let runs = self.segment_runs(text, style, font.as_ref());
+        if let [run] = runs.as_slice() {
+            return Ok(shaping::ShapedRun::clone(run));
         }
+        let mut out = shaping::ShapedRun {
+            glyphs: Vec::with_capacity(runs.iter().map(|r| r.glyphs.len()).sum()),
+            width: 0.0,
+            is_rtl: false,
+        };
+        for run in &runs {
+            out.glyphs.extend_from_slice(&run.glyphs);
+            out.width += run.width;
+        }
+        Ok(out)
     }
 
+    /// `(width, line height, ascender)` of `text` (width: sum of its words, see
+    /// [`Self::segment_runs`]).
     fn measure_run(
         &self,
         text: &str,
         style: &ResolvedStyle,
     ) -> Result<(f32, f32, f32), PdfMakeError> {
-        let font_style = style.font_style();
-        match self.fonts.resolve_font(&style.font, font_style, self.vfs) {
-            Ok((_, bytes)) => {
-                let metrics = FontMetrics::parse(bytes)?;
-                let shaped =
-                    shape_text(text, Some(bytes), style.font_size, style.character_spacing)?;
-                let line_h = metrics.line_height_pt(style.font_size, style.line_height);
-                let ascender = metrics.ascender_pt(style.font_size);
-                Ok((shaped.width, line_h, ascender))
-            }
-            Err(e) => {
-                if self.fonts.get(&style.font).is_none()
-                    && self.fonts.default_family_name().is_none()
-                {
-                    let shaped = shape_text(text, None, style.font_size, style.character_spacing)?;
-                    let line_h = style.font_size * 1.15 * style.line_height;
-                    let ascender = style.font_size * 0.8;
-                    Ok((shaped.width, line_h, ascender))
-                } else {
-                    Err(e)
-                }
-            }
-        }
+        let font = self.font_for(style)?;
+        let (line_h, ascender) = match &font {
+            Some(f) => (
+                f.metrics.line_height_pt(style.font_size, style.line_height),
+                f.metrics.ascender_pt(style.font_size),
+            ),
+            None => (
+                style.font_size * 1.15 * style.line_height,
+                style.font_size * 0.8,
+            ),
+        };
+        let width = self
+            .segment_runs(text, style, font.as_ref())
+            .iter()
+            .map(|r| r.width)
+            .sum();
+        Ok((width, line_h, ascender))
     }
 
     fn layout_text(&mut self, text: &str, style: &ResolvedStyle) -> Result<(), PdfMakeError> {
-        let avail_width = self.area_width.max(1.0);
-        let (_, line_h, ascender) = self.measure_run("M", style)?;
-        let wrapped = wrap_text_uax14(text, avail_width, |s| Ok(self.measure_run(s, style)?.0))?;
-
-        for line_text in wrapped {
-            self.ensure_space(line_h)?;
-            let line_top = self.cursor_y;
-            self.emit_markers(line_top, ascender)?;
-            if line_text.is_empty() {
-                self.cursor_y += line_h;
-                continue;
-            }
-            let run = self.shape_for_style(&line_text, style)?;
-            let x = match style.alignment {
-                Alignment::Left | Alignment::Justify => self.area_left,
-                Alignment::Center => self.area_left + ((avail_width - run.width) * 0.5).max(0.0),
-                Alignment::Right => self.area_left + (avail_width - run.width).max(0.0),
-            };
-            let y_baseline = self.cursor_y + ascender;
-
-            self.push_item(PageItem::Text(PositionedSpan {
-                x,
-                y_baseline,
-                width: run.width,
-                height: line_h,
-                ascender,
-                text: line_text,
-                shaped: run.glyphs,
-                font_name: style.font.clone(),
-                font_style: style.font_style(),
-                font_size: style.font_size,
-                color: style.color,
-                background: style.background,
-                decoration: style.decoration.clone(),
-            }));
-            self.cursor_y += line_h;
-        }
-        Ok(())
+        self.layout_inline_runs(&[(text.to_string(), style.clone())], style, true)
     }
 }
 

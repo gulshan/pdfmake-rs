@@ -1,11 +1,14 @@
 //! Renders pdfmake JSON document definitions to PDF files (used by the parity harness).
 //!
 //! Usage:
-//! `cargo run --release -p pdfmake-core --example render_json -- <fonts-dir> <out-dir> <doc.json>...`
+//! `cargo run --release -p pdfmake-core --example render_json -- [--iterations N] <fonts-dir> <out-dir> <doc.json>...`
 //!
 //! Every file in `<fonts-dir>` is added to the VFS under its file name, and
 //! `<fonts-dir>/fonts.json` (pdfmake `TFontDictionary`) registers the font families.
 //! Each `<name>.json` is written to `<out-dir>/<name>.pdf`.
+//!
+//! With `--iterations N` (benchmark mode), each document is rendered once to warm up and then
+//! `N` more times; the line reports the median and minimum time in milliseconds.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -16,9 +19,14 @@ use pdfmake_core::{
 };
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let mut args: Vec<String> = std::env::args().skip(1).collect();
+    let mut iterations = 0usize;
+    if let Some(i) = args.iter().position(|a| a == "--iterations") {
+        iterations = args.get(i + 1).and_then(|n| n.parse().ok()).unwrap_or(0);
+        args.drain(i..(i + 2).min(args.len()));
+    }
     if args.len() < 3 {
-        eprintln!("usage: render_json <fonts-dir> <out-dir> <doc.json>...");
+        eprintln!("usage: render_json [--iterations N] <fonts-dir> <out-dir> <doc.json>...");
         std::process::exit(2);
     }
     let fonts_dir = Path::new(&args[0]);
@@ -41,24 +49,44 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     for doc_path in &args[2..] {
         let doc_path = Path::new(doc_path);
         let stem = doc_path.file_stem().unwrap().to_string_lossy();
+        let bytes = std::fs::read(doc_path)?;
+        // Parsing the JSON is part of the work (the WASM API takes JSON as well).
+        let render = || {
+            serde_json::from_slice::<DocumentDefinition>(&bytes)
+                .map_err(|e| e.to_string())
+                .and_then(|doc| {
+                    pm.create_pdf(&doc, &CreatePdfOptions::default(), &NoopCallbackResolver)
+                        .map_err(|e| e.to_string())
+                })
+        };
         let started = Instant::now();
-        let result = std::fs::read(doc_path)
-            .map_err(|e| e.to_string())
-            .and_then(|b| {
-                serde_json::from_slice::<DocumentDefinition>(&b).map_err(|e| e.to_string())
-            })
-            .and_then(|doc| {
-                pm.create_pdf(&doc, &CreatePdfOptions::default(), &NoopCallbackResolver)
-                    .map_err(|e| e.to_string())
-            });
+        let result = render();
+        let first_ms = started.elapsed().as_secs_f64() * 1000.0;
         match result {
             Ok(out) => {
                 std::fs::write(out_dir.join(format!("{stem}.pdf")), out.as_bytes())?;
+                if iterations == 0 {
+                    println!(
+                        "ok {stem} pages={} bytes={} ms={first_ms:.0}",
+                        out.page_count(),
+                        out.as_bytes().len(),
+                    );
+                    continue;
+                }
+                let mut times: Vec<f64> = (0..iterations)
+                    .map(|_| {
+                        let t = Instant::now();
+                        let _ = std::hint::black_box(render());
+                        t.elapsed().as_secs_f64() * 1000.0
+                    })
+                    .collect();
+                times.sort_by(f64::total_cmp);
                 println!(
-                    "ok {stem} pages={} bytes={} ms={}",
+                    "ok {stem} pages={} bytes={} first={first_ms:.3} median={:.3} min={:.3}",
                     out.page_count(),
                     out.as_bytes().len(),
-                    started.elapsed().as_millis()
+                    times[times.len() / 2],
+                    times[0],
                 );
             }
             Err(e) => {

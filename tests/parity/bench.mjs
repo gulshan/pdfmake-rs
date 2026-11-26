@@ -12,7 +12,7 @@ import { spawnSync } from "node:child_process";
 import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
-import { prepare, repoRoot, roboto, standardFonts, work } from "./prepare.mjs";
+import { liberation, prepare, repoRoot, roboto, standardFonts, work } from "./prepare.mjs";
 
 const require = createRequire(import.meta.url);
 const args = process.argv.slice(2);
@@ -32,7 +32,7 @@ const bigText = makeText(3000);
 const bigTable = makeTable(3000);
 
 const benchWork = path.join(work, "bench");
-const { docs, docsDir, fontsDir, fontMap } = await prepare({
+const { docs, docsDir, fontsDir, fontMap, liberationMap } = await prepare({
   workDir: benchWork,
   filter,
   extra: { "big-text": bigText, "big-table": bigTable },
@@ -72,7 +72,7 @@ const cold = {};
 {
   const t0 = performance.now();
   const pdfmake = require("pdfmake");
-  pdfmake.setFonts({ Roboto: roboto, ...standardFonts });
+  pdfmake.setFonts({ Roboto: roboto, Liberation: liberation, ...standardFonts });
   pdfmake.setUrlAccessPolicy(() => true);
   pdfmake.setLocalAccessPolicy(() => true);
   cold.pdfmake = { load: performance.now() - t0 };
@@ -90,9 +90,10 @@ const cold = {};
   await pdfMake.initWasm();
   const tInit = performance.now();
   const vfs = {};
-  for (const file of Object.values(fontMap)) vfs[file] = new Uint8Array(fs.readFileSync(path.join(fontsDir, file)));
+  for (const file of [...Object.values(fontMap), ...Object.values(liberationMap)])
+    vfs[file] = new Uint8Array(fs.readFileSync(path.join(fontsDir, file)));
   pdfMake.addVirtualFileSystem(vfs);
-  pdfMake.addFonts({ Roboto: fontMap, ...standardFonts });
+  pdfMake.addFonts({ Roboto: fontMap, Liberation: liberationMap, ...standardFonts });
   cold.wasm = { load: tInit - t0, fonts: performance.now() - tInit };
   const render = (doc) => pdfMake.createPdf(doc).getBuffer();
   for (const name of names) {

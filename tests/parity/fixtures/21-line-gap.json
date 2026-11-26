@@ -1,0 +1,11 @@
+{
+  "defaultStyle": { "font": "Liberation", "fontSize": 12 },
+  "content": [
+    { "text": "Liberation Sans has a non-zero line gap (67/2048 em), which pdfmake leaves out of the line height. This paragraph wraps over several lines so that any difference in line height adds up from line to line.", "margin": [0, 0, 0, 10] },
+    { "text": ["Mixed ", { "text": "bold", "bold": true }, ", ", { "text": "italic", "italics": true }, " and ", { "text": "bold italic", "bold": true, "italics": true }, " runs on one line."] },
+    { "text": "Larger text with line height 1.5 that also wraps onto a second line to check the factor.", "fontSize": 18, "lineHeight": 1.5 },
+    { "ul": ["First item", "Second item that is long enough to wrap onto the next line of the list", "Third"] },
+    { "table": { "widths": ["*", "*"], "body": [["Cell one", "Cell two with more text that wraps inside the table cell"], ["Row two", "End"]] } },
+    { "columns": [{ "text": "Left column text that wraps a few times inside its narrow column." }, { "text": "Right column, Roboto for comparison.", "font": "Roboto" }] }
+  ]
+}

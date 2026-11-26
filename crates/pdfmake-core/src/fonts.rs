@@ -95,11 +95,25 @@ impl FontMetrics {
             .and_then(|n| n.to_string())
             .unwrap_or_else(|| "CustomFont".to_string());
 
+        // Vertical metrics as fontkit (pdfmake's font engine) reads them: the OS/2 typographic
+        // values when USE_TYPO_METRICS is set, else hhea, as absolute values, with no fallbacks.
+        let (ascender, descender, line_gap) = match face.tables().os2 {
+            Some(os2) if os2.use_typographic_metrics() => (
+                os2.typographic_ascender(),
+                os2.typographic_descender(),
+                os2.typographic_line_gap(),
+            ),
+            _ => {
+                let hhea = face.tables().hhea;
+                (hhea.ascender, hhea.descender, hhea.line_gap)
+            }
+        };
+
         Ok(Self {
             units_per_em: face.units_per_em(),
-            ascender: face.ascender(),
-            descender: face.descender(),
-            line_gap: face.line_gap(),
+            ascender: ascender.saturating_abs(),
+            descender: -descender.saturating_abs(),
+            line_gap,
             cap_height,
             bbox: [bbox.x_min, bbox.y_min, bbox.x_max, bbox.y_max],
             italic_angle: face.italic_angle(),
@@ -107,10 +121,11 @@ impl FontMetrics {
         })
     }
 
-    /// Returns the line height in PDF points for a given `font_size` and `line_height` multiplier.
+    /// Returns the line height in PDF points for a given `font_size` and `line_height` multiplier:
+    /// ascender minus descender, without the line gap (pdfkit's `lineHeight`, used by pdfmake).
     pub fn line_height_pt(&self, font_size: f32, line_height: f32) -> f32 {
         let upem = self.units_per_em.max(1) as f32;
-        let natural = (self.ascender - self.descender + self.line_gap) as f32 / upem * font_size;
+        let natural = (self.ascender as f32 - self.descender as f32) / upem * font_size;
         natural * line_height
     }
 

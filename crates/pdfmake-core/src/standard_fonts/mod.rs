@@ -72,8 +72,7 @@ impl StandardFont {
             .map_or(0, |i| self.kern[i].2)
     }
 
-    /// Metrics in the form used for embedded fonts. Like pdfkit, the line height is
-    /// ascender minus descender (no line gap).
+    /// Metrics in the form used for embedded fonts (line height: ascender minus descender).
     pub fn metrics(&self) -> FontMetrics {
         FontMetrics {
             units_per_em: 1000,

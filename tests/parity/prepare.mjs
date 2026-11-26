@@ -30,6 +30,14 @@ const substitute = (v) =>
 /** pdfmake's bundled Roboto: `{ normal: <abs path>, bold: ..., ... }`. */
 export const roboto = require("pdfmake/fonts/Roboto.js").Roboto;
 
+/** Liberation Sans from pdfjs-dist (SIL OFL 1.1): a TrueType font with a non-zero line gap. */
+const liberationDir = path.join(path.dirname(require.resolve("pdfjs-dist/package.json")), "standard_fonts");
+export const liberation = Object.fromEntries(
+  Object.entries({ normal: "Regular", bold: "Bold", italics: "Italic", bolditalics: "BoldItalic" }).map(
+    ([style, file]) => [style, path.join(liberationDir, `LiberationSans-${file}.ttf`)],
+  ),
+);
+
 /** pdfmake's standard 14 font families (`{ Helvetica: { normal: "Helvetica", ... } }`, ...). */
 export const standardFonts = Object.assign(
   {},
@@ -70,12 +78,20 @@ export async function prepare({ workDir = work, filter, extra = {} } = {}) {
     fs.writeFileSync(path.join(docsDir, `${name}.json`), JSON.stringify(docs[name]));
   }
 
-  const fontMap = {};
-  for (const [style, file] of Object.entries(roboto)) {
-    fs.copyFileSync(file, path.join(fontsDir, path.basename(file)));
-    fontMap[style] = path.basename(file);
-  }
-  fs.writeFileSync(path.join(fontsDir, "fonts.json"), JSON.stringify({ Roboto: fontMap, ...standardFonts }));
+  const copyFamily = (family) => {
+    const map = {};
+    for (const [style, file] of Object.entries(family)) {
+      fs.copyFileSync(file, path.join(fontsDir, path.basename(file)));
+      map[style] = path.basename(file);
+    }
+    return map;
+  };
+  const fontMap = copyFamily(roboto);
+  const liberationMap = copyFamily(liberation);
+  fs.writeFileSync(
+    path.join(fontsDir, "fonts.json"),
+    JSON.stringify({ Roboto: fontMap, Liberation: liberationMap, ...standardFonts }),
+  );
 
-  return { docs, docsDir, fontsDir, fontMap };
+  return { docs, docsDir, fontsDir, fontMap, liberationMap };
 }

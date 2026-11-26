@@ -11,7 +11,7 @@ import { createRequire } from "node:module";
 import fs from "node:fs";
 import path from "node:path";
 import { extract } from "./extract.mjs";
-import { prepare, repoRoot, reset, roboto, standardFonts, work } from "./prepare.mjs";
+import { liberation, prepare, repoRoot, reset, roboto, standardFonts, work } from "./prepare.mjs";
 import { comparePages, renderPages } from "./visual.mjs";
 
 const require = createRequire(import.meta.url);
@@ -58,7 +58,7 @@ if (rsRun.status !== 0) {
 }
 
 const pdfmake = require("pdfmake");
-pdfmake.setFonts({ Roboto: roboto, ...standardFonts });
+pdfmake.setFonts({ Roboto: roboto, Liberation: liberation, ...standardFonts });
 pdfmake.setUrlAccessPolicy(() => true);
 pdfmake.setLocalAccessPolicy(() => true);
 for (const [name, doc] of Object.entries(docs)) {

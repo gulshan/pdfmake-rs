@@ -70,6 +70,9 @@ pub struct DocumentDefinition {
     pub background: Option<DynamicContent>,
     #[serde(default)]
     pub page_break_before: Option<CallbackRef>,
+    /// Named images: `name -> data URL | VFS name | URL | { url, headers }`.
+    #[serde(default)]
+    pub images: Option<HashMap<String, ImageSource>>,
     #[serde(default)]
     pub user_password: Option<String>,
     #[serde(default)]
@@ -149,6 +152,12 @@ pub struct ContentObject {
     pub width: Option<Dimension>,
     #[serde(default)]
     pub height: Option<Dimension>,
+    /// Image/SVG: scale to fit inside `[width, height]` keeping aspect ratio.
+    #[serde(default)]
+    pub fit: Option<[f32; 2]>,
+    /// Image/SVG: scale to cover the box and clip.
+    #[serde(default)]
+    pub cover: Option<ImageCover>,
     #[serde(default)]
     pub column_gap: Option<f32>,
     #[serde(default, rename = "type")]
@@ -215,6 +224,42 @@ pub struct ContentObject {
     pub border: Option<[bool; 4]>,
     #[serde(default)]
     pub border_color: Option<[Option<String>; 4]>,
+}
+
+/// Entry of the document-level `images` dictionary.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ImageSource {
+    Url(String),
+    Object {
+        url: String,
+        #[serde(default)]
+        headers: Option<HashMap<String, String>>,
+    },
+}
+
+impl ImageSource {
+    pub fn url(&self) -> &str {
+        match self {
+            Self::Url(u) | Self::Object { url: u, .. } => u,
+        }
+    }
+}
+
+/// Image `cover` box: the image is scaled to fill it and clipped.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImageCover {
+    #[serde(default)]
+    pub width: Option<f32>,
+    #[serde(default)]
+    pub height: Option<f32>,
+    /// `top`, `center` (default) or `bottom`.
+    #[serde(default)]
+    pub valign: Option<String>,
+    /// `left`, `center` (default) or `right`.
+    #[serde(default)]
+    pub align: Option<String>,
 }
 
 /// Table definition (`table` property on `ContentObject`).

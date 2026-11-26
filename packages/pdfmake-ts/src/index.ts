@@ -9,6 +9,7 @@ import type {
 } from "./types.js";
 import { OutputDocumentBrowser, type WasmPdfMakeHandle } from "./OutputDocumentBrowser.js";
 import { UrlResolver } from "./urlResolver.js";
+import { collectResourceUrls, prefetchResources } from "./resources.js";
 
 export * from "./types.js";
 export { OutputDocumentBrowser } from "./OutputDocumentBrowser.js";
@@ -38,6 +39,7 @@ class PdfMakeFacade implements PdfMakeBrowser {
   private wasmInstancePromise: Promise<
     WasmPdfMakeHandle & {
       addVfsFile(name: string, bytes: Uint8Array): void;
+      hasVfsFile(name: string): boolean;
       addFonts(fonts: unknown): void;
       setFonts(fonts: unknown): void;
       clearFonts(): void;
@@ -47,6 +49,8 @@ class PdfMakeFacade implements PdfMakeBrowser {
   private pendingVfs: Array<[string, Uint8Array]> = [];
   private pendingFonts: Array<{ mode: "add" | "set" | "clear"; fonts?: TFontDictionary }> = [];
   private tableLayouts: Record<string, CustomTableLayout> = {};
+  /** Mirror of the registered fonts, used to find font URLs to prefetch. */
+  private fontDictionary: TFontDictionary = {};
   private urlResolver = new UrlResolver();
   private progressCallback: ((progress: number) => void) | null = null;
 
@@ -85,8 +89,19 @@ class PdfMakeFacade implements PdfMakeBrowser {
       docDefinition,
       options,
       this.progressCallback,
-      { ...this.tableLayouts }
+      { ...this.tableLayouts },
+      (sanitizedDoc) => this.prefetchResources(sanitizedDoc)
     );
+  }
+
+  /** Fetches remote images/fonts referenced by the document into the WASM VFS. */
+  private async prefetchResources(docDefinition: unknown): Promise<void> {
+    const requests = collectResourceUrls(docDefinition, this.fontDictionary as Record<string, unknown>);
+    if (requests.length === 0) {
+      return;
+    }
+    const wasm = await this.getWasm();
+    await prefetchResources(requests, this.urlResolver, wasm);
   }
 
   addFontContainer(fontContainer: FontContainer): void {
@@ -110,6 +125,7 @@ class PdfMakeFacade implements PdfMakeBrowser {
   }
 
   addFonts(fonts: TFontDictionary): void {
+    Object.assign(this.fontDictionary, fonts);
     if (this.wasmInstancePromise) {
       void this.getWasm().then((w) => w.addFonts(fonts));
     } else {
@@ -118,6 +134,7 @@ class PdfMakeFacade implements PdfMakeBrowser {
   }
 
   setFonts(fonts: TFontDictionary): void {
+    this.fontDictionary = { ...fonts };
     if (this.wasmInstancePromise) {
       void this.getWasm().then((w) => w.setFonts(fonts));
     } else {
@@ -126,6 +143,7 @@ class PdfMakeFacade implements PdfMakeBrowser {
   }
 
   clearFonts(): void {
+    this.fontDictionary = {};
     if (this.wasmInstancePromise) {
       void this.getWasm().then((w) => w.clearFonts());
     } else {

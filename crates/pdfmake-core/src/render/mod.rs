@@ -1,12 +1,14 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
 use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+use subsetter::GlyphRemapper;
 use ttf_parser::Face;
 
 use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
+use crate::images::{ImageData, ImagePixels};
 use crate::layout::{LayoutResult, PageItem};
 use crate::model::DocumentDefinition;
 use crate::vfs::VirtualFileSystem;
@@ -17,24 +19,59 @@ fn opacity_key(opacity: f32) -> u16 {
     (opacity.clamp(0.0, 1.0) * 1000.0).round() as u16
 }
 
+fn maybe_compress(data: &[u8], compress: bool) -> (Vec<u8>, bool) {
+    if compress {
+        (compress_to_vec_zlib(data, 6), true)
+    } else {
+        (data.to_vec(), false)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 struct FontKey {
     family: String,
     style: FontStyle,
 }
 
-enum FontResource {
-    Standard14 {
-        pdf_name: String,
-        font_ref: Ref,
-    },
-    EmbeddedTtf {
-        pdf_name: String,
-        font_ref: Ref,
-        bytes: Vec<u8>,
-        metrics: FontMetrics,
-        used_gids: BTreeMap<u16, char>,
-    },
+struct EmbeddedFont {
+    bytes: Vec<u8>,
+    metrics: FontMetrics,
+    /// Original glyph id -> representative character.
+    used_gids: BTreeMap<u16, char>,
+    /// Old -> new glyph ids when the font was subset.
+    remap: Option<GlyphRemapper>,
+}
+
+impl EmbeddedFont {
+    fn cid(&self, gid: u16) -> u16 {
+        self.remap.as_ref().and_then(|r| r.get(gid)).unwrap_or(gid)
+    }
+}
+
+enum FontKind {
+    Standard14,
+    Embedded(Box<EmbeddedFont>),
+}
+
+struct FontResource {
+    pdf_name: String,
+    font_ref: Ref,
+    kind: FontKind,
+}
+
+/// Deterministic 6-letter subset tag derived from the glyph set.
+fn subset_tag(gids: &BTreeMap<u16, char>, name: &str) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in name
+        .bytes()
+        .chain(gids.keys().flat_map(|g| g.to_be_bytes()))
+    {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x0100_0000_01b3);
+    }
+    (0..6)
+        .map(|i| (b'A' + ((h >> (i * 5)) % 26) as u8) as char)
+        .collect()
 }
 
 /// Renders a laid-out document into PDF bytes using `pdf-writer`.
@@ -47,34 +84,38 @@ pub fn render_pdf(
     callbacks: &dyn CallbackResolver,
 ) -> Result<Vec<u8>, PdfMakeError> {
     let compress = doc.compress.unwrap_or(true);
+    let encrypting = doc.user_password.is_some() || doc.owner_password.is_some();
     let mut pdf = Pdf::new();
 
     let catalog_id = Ref::new(1);
     let pages_id = Ref::new(2);
     let mut next_id = 3i32;
-
     let mut alloc = || {
         let r = Ref::new(next_id);
         next_id += 1;
         r
     };
 
-    // Collect distinct fonts and used glyphs across all pages
-    let mut font_map: HashMap<FontKey, FontResource> = HashMap::new();
-    let mut font_counter = 1usize;
-
-    // Distinct fill opacities -> ExtGState resources
+    // Distinct opacities (fills and images) -> ExtGState resources
     let mut gs_map: BTreeMap<u16, (String, Ref)> = BTreeMap::new();
+    let mut used_images: BTreeSet<usize> = BTreeSet::new();
     for page in &layout.pages {
-        for r in page.rects() {
-            let k = opacity_key(r.opacity);
+        let opacities = page
+            .rects()
+            .map(|r| r.opacity)
+            .chain(page.images().map(|i| i.opacity));
+        for o in opacities {
+            let k = opacity_key(o);
             if k < 1000 && !gs_map.contains_key(&k) {
                 let name = format!("GS{}", gs_map.len() + 1);
                 gs_map.insert(k, (name, alloc()));
             }
         }
+        used_images.extend(page.images().map(|i| i.image));
     }
 
+    // Collect distinct fonts and used glyphs across all pages
+    let mut font_map: HashMap<FontKey, FontResource> = HashMap::new();
     for page in &layout.pages {
         for span in page.spans() {
             let key = FontKey {
@@ -82,30 +123,33 @@ pub fn render_pdf(
                 style: span.font_style,
             };
             if !font_map.contains_key(&key) {
-                let pdf_name = format!("F{font_counter}");
-                font_counter += 1;
+                let pdf_name = format!("F{}", font_map.len() + 1);
                 let font_ref = alloc();
-
-                if let Ok((_, bytes)) = fonts.resolve_font(&key.family, key.style, vfs) {
-                    let metrics = FontMetrics::parse(bytes)?;
-                    font_map.insert(
-                        key.clone(),
-                        FontResource::EmbeddedTtf {
-                            pdf_name,
-                            font_ref,
-                            bytes: bytes.to_vec(),
-                            metrics,
-                            used_gids: BTreeMap::new(),
-                        },
-                    );
-                } else {
-                    font_map.insert(key.clone(), FontResource::Standard14 { pdf_name, font_ref });
-                }
+                let kind = match fonts.resolve_font(&key.family, key.style, vfs) {
+                    Ok((_, bytes)) => FontKind::Embedded(Box::new(EmbeddedFont {
+                        bytes: bytes.to_vec(),
+                        metrics: FontMetrics::parse(bytes)?,
+                        used_gids: BTreeMap::new(),
+                        remap: None,
+                    })),
+                    Err(_) => FontKind::Standard14,
+                };
+                font_map.insert(
+                    key.clone(),
+                    FontResource {
+                        pdf_name,
+                        font_ref,
+                        kind,
+                    },
+                );
             }
-
-            if let Some(FontResource::EmbeddedTtf { used_gids, .. }) = font_map.get_mut(&key) {
+            if let Some(FontResource {
+                kind: FontKind::Embedded(f),
+                ..
+            }) = font_map.get_mut(&key)
+            {
                 for g in &span.shaped {
-                    used_gids.entry(g.gid).or_insert(g.ch);
+                    f.used_gids.entry(g.gid).or_insert(g.ch);
                 }
             }
         }
@@ -116,6 +160,15 @@ pub fn render_pdf(
         let print_action = options.open_action_as_print.then(&mut alloc);
         let mut catalog = pdf.catalog(catalog_id);
         catalog.pages(pages_id);
+        if encrypting {
+            // AES-256 (R6) is an Adobe extension level 8 feature of PDF 1.7.
+            let mut ext = catalog.insert(Name(b"Extensions")).dict();
+            ext.insert(Name(b"ADBE"))
+                .dict()
+                .pair(Name(b"BaseVersion"), Name(b"1.7"))
+                .pair(Name(b"ExtensionLevel"), 8);
+            ext.finish();
+        }
         if let Some(action_ref) = print_action {
             catalog.pair(Name(b"OpenAction"), action_ref);
             catalog.finish();
@@ -128,7 +181,8 @@ pub fn render_pdf(
     }
     for (&k, (_, gs_ref)) in &gs_map {
         pdf.ext_graphics(*gs_ref)
-            .non_stroking_alpha(k as f32 / 1000.0);
+            .non_stroking_alpha(k as f32 / 1000.0)
+            .stroking_alpha(k as f32 / 1000.0);
     }
     if let Some(ref info) = doc.info {
         let info_id = alloc();
@@ -153,112 +207,34 @@ pub fn render_pdf(
         }
     }
 
-    // Write Font objects
-    for (key, res) in &font_map {
-        match res {
-            FontResource::Standard14 { font_ref, .. } => {
+    // Write Font objects (subset to the used glyphs)
+    for (key, res) in font_map.iter_mut() {
+        match &mut res.kind {
+            FontKind::Standard14 => {
                 let base_font = match key.style {
                     FontStyle::Normal => "Helvetica",
                     FontStyle::Bold => "Helvetica-Bold",
                     FontStyle::Italics => "Helvetica-Oblique",
                     FontStyle::BoldItalics => "Helvetica-BoldOblique",
                 };
-                pdf.type1_font(*font_ref)
+                pdf.type1_font(res.font_ref)
                     .base_font(Name(base_font.as_bytes()));
             }
-            FontResource::EmbeddedTtf {
-                font_ref,
-                bytes,
-                metrics,
-                used_gids,
-                ..
-            } => {
-                let cid_font_ref = alloc();
-                let descriptor_ref = alloc();
-                let stream_ref = alloc();
-                let cmap_ref = alloc();
-
-                let face =
-                    Face::parse(bytes, 0).map_err(|e| PdfMakeError::InvalidFont(format!("{e}")))?;
-                let scale = 1000.0 / metrics.units_per_em.max(1) as f32;
-                let ps_name = metrics.postscript_name.as_bytes();
-
-                pdf.type0_font(*font_ref)
-                    .base_font(Name(ps_name))
-                    .encoding_predefined(Name(b"Identity-H"))
-                    .descendant_font(cid_font_ref)
-                    .to_unicode(cmap_ref);
-
-                let system_info = SystemInfo {
-                    registry: Str(b"Adobe"),
-                    ordering: Str(b"Identity"),
-                    supplement: 0,
-                };
-
-                let mut cid = pdf.cid_font(cid_font_ref);
-                cid.subtype(CidFontType::Type2);
-                cid.base_font(Name(ps_name));
-                cid.system_info(system_info);
-                cid.font_descriptor(descriptor_ref);
-                cid.default_width(500.0);
-                let mut widths = cid.widths();
-                for &gid in used_gids.keys() {
-                    let adv = face
-                        .glyph_hor_advance(ttf_parser::GlyphId(gid))
-                        .unwrap_or(0) as f32
-                        * scale;
-                    widths.same(gid, gid, adv);
-                }
-                widths.finish();
-                cid.cid_to_gid_map_predefined(Name(b"Identity"));
-                cid.finish();
-
-                let mut desc = pdf.font_descriptor(descriptor_ref);
-                desc.name(Name(ps_name));
-                desc.flags(FontFlags::SYMBOLIC);
-                desc.bbox(Rect::new(
-                    metrics.bbox[0] as f32 * scale,
-                    metrics.bbox[1] as f32 * scale,
-                    metrics.bbox[2] as f32 * scale,
-                    metrics.bbox[3] as f32 * scale,
-                ));
-                desc.italic_angle(metrics.italic_angle);
-                desc.ascent(metrics.ascender as f32 * scale);
-                desc.descent(metrics.descender as f32 * scale);
-                desc.cap_height(metrics.cap_height as f32 * scale);
-                desc.stem_v(80.0);
-                desc.font_file2(stream_ref);
-                desc.finish();
-
-                let (font_payload, is_compressed) = if compress {
-                    (compress_to_vec_zlib(bytes, 6), true)
-                } else {
-                    (bytes.clone(), false)
-                };
-                let mut font_stream = pdf.stream(stream_ref, &font_payload);
-                font_stream.pair(Name(b"Length1"), bytes.len() as i32);
-                if is_compressed {
-                    font_stream.filter(Filter::FlateDecode);
-                }
-                font_stream.finish();
-
-                let mut cmap = UnicodeCmap::new(Name(b"CustomCmap"), system_info);
-                for (&gid, &ch) in used_gids {
-                    cmap.pair(gid, ch);
-                }
-                let cmap_bytes = cmap.finish();
-                let (cmap_payload, cmap_compressed) = if compress {
-                    (compress_to_vec_zlib(&cmap_bytes, 6), true)
-                } else {
-                    (cmap_bytes, false)
-                };
-                let mut cmap_stream = pdf.stream(cmap_ref, &cmap_payload);
-                if cmap_compressed {
-                    cmap_stream.filter(Filter::FlateDecode);
-                }
-                cmap_stream.finish();
+            FontKind::Embedded(font) => {
+                write_embedded_font(&mut pdf, &mut alloc, res.font_ref, font, compress)?;
             }
         }
+    }
+
+    // Write image XObjects
+    let mut image_res: BTreeMap<usize, (String, Ref)> = BTreeMap::new();
+    for &idx in &used_images {
+        let data = layout
+            .images
+            .get(idx)
+            .ok_or_else(|| PdfMakeError::Render(format!("missing image {idx}")))?;
+        let r = write_image(&mut pdf, &mut alloc, data, compress)?;
+        image_res.insert(idx, (format!("Im{}", idx + 1), r));
     }
 
     // Write Pages
@@ -295,6 +271,31 @@ pub fn render_pdf(
                     content.restore_state();
                     continue;
                 }
+                PageItem::Image(img) => {
+                    let Some((name, _)) = image_res.get(&img.image) else {
+                        continue;
+                    };
+                    content.save_state();
+                    if let Some([cx, cy, cw, ch]) = img.clip {
+                        content.rect(cx, page_h - cy - ch, cw, ch);
+                        content.clip_nonzero();
+                        content.end_path();
+                    }
+                    if let Some((gs, _)) = gs_map.get(&opacity_key(img.opacity)) {
+                        content.set_parameters(Name(gs.as_bytes()));
+                    }
+                    content.transform([
+                        img.width,
+                        0.0,
+                        0.0,
+                        img.height,
+                        img.x,
+                        page_h - img.y - img.height,
+                    ]);
+                    content.x_object(Name(name.as_bytes()));
+                    content.restore_state();
+                    continue;
+                }
             };
             let pdf_y = page_h - span.y_baseline;
 
@@ -315,20 +316,18 @@ pub fn render_pdf(
 
             content.begin_text();
             content.set_fill_rgb(span.color.r, span.color.g, span.color.b);
-            match res {
-                FontResource::Standard14 { pdf_name, .. } => {
-                    content.set_font(Name(pdf_name.as_bytes()), span.font_size);
-                    content.next_line(span.x, pdf_y);
+            content.set_font(Name(res.pdf_name.as_bytes()), span.font_size);
+            content.next_line(span.x, pdf_y);
+            match &res.kind {
+                FontKind::Standard14 => {
                     content.show(Str(span.text.as_bytes()));
                 }
-                FontResource::EmbeddedTtf { pdf_name, .. } => {
-                    content.set_font(Name(pdf_name.as_bytes()), span.font_size);
-                    content.next_line(span.x, pdf_y);
-                    let mut gid_bytes = Vec::with_capacity(span.shaped.len() * 2);
+                FontKind::Embedded(font) => {
+                    let mut cid_bytes = Vec::with_capacity(span.shaped.len() * 2);
                     for g in &span.shaped {
-                        gid_bytes.extend_from_slice(&g.gid.to_be_bytes());
+                        cid_bytes.extend_from_slice(&font.cid(g.gid).to_be_bytes());
                     }
-                    content.show(Str(&gid_bytes));
+                    content.show(Str(&cid_bytes));
                 }
             }
             content.end_text();
@@ -352,12 +351,7 @@ pub fn render_pdf(
             }
         }
 
-        let raw_content = content.finish();
-        let (stream_bytes, compressed) = if compress {
-            (compress_to_vec_zlib(&raw_content, 6), true)
-        } else {
-            (raw_content, false)
-        };
+        let (stream_bytes, compressed) = maybe_compress(&content.finish(), compress);
         let mut content_stream = pdf.stream(content_id, &stream_bytes);
         if compressed {
             content_stream.filter(Filter::FlateDecode);
@@ -371,16 +365,7 @@ pub fn render_pdf(
         let mut resources = page_writer.resources();
         let mut font_dict = resources.fonts();
         for res in font_map.values() {
-            match res {
-                FontResource::Standard14 {
-                    pdf_name, font_ref, ..
-                }
-                | FontResource::EmbeddedTtf {
-                    pdf_name, font_ref, ..
-                } => {
-                    font_dict.pair(Name(pdf_name.as_bytes()), *font_ref);
-                }
-            }
+            font_dict.pair(Name(res.pdf_name.as_bytes()), res.font_ref);
         }
         font_dict.finish();
         if !gs_map.is_empty() {
@@ -389,6 +374,16 @@ pub fn render_pdf(
                 gs_dict.pair(Name(name.as_bytes()), *gs_ref);
             }
             gs_dict.finish();
+        }
+        let page_images: BTreeSet<usize> = page.images().map(|i| i.image).collect();
+        if !page_images.is_empty() {
+            let mut xobjects = resources.x_objects();
+            for idx in page_images {
+                if let Some((name, r)) = image_res.get(&idx) {
+                    xobjects.pair(Name(name.as_bytes()), *r);
+                }
+            }
+            xobjects.finish();
         }
         resources.finish();
         page_writer.finish();
@@ -401,4 +396,206 @@ pub fn render_pdf(
     pages_writer.finish();
 
     Ok(pdf.finish())
+}
+
+/// Writes a Type0/CID font, subsetting it to the used glyphs when possible.
+fn write_embedded_font(
+    pdf: &mut Pdf,
+    alloc: &mut impl FnMut() -> Ref,
+    font_ref: Ref,
+    font: &mut EmbeddedFont,
+    compress: bool,
+) -> Result<(), PdfMakeError> {
+    let cid_font_ref = alloc();
+    let descriptor_ref = alloc();
+    let stream_ref = alloc();
+    let cmap_ref = alloc();
+
+    let face =
+        Face::parse(&font.bytes, 0).map_err(|e| PdfMakeError::InvalidFont(format!("{e}")))?;
+    let is_cff = face.tables().cff.is_some();
+    let scale = 1000.0 / font.metrics.units_per_em.max(1) as f32;
+
+    // Subset (falls back to the full font if the subsetter rejects it, e.g. CFF2).
+    let gids: Vec<u16> = font.used_gids.keys().copied().collect();
+    let remapper = GlyphRemapper::new_from_glyphs_sorted(&gids);
+    let (font_data, base_name) = match subsetter::subset(&font.bytes, 0, &remapper) {
+        Ok(data) => {
+            font.remap = Some(remapper);
+            let tag = subset_tag(&font.used_gids, &font.metrics.postscript_name);
+            (data, format!("{tag}+{}", font.metrics.postscript_name))
+        }
+        Err(_) => (font.bytes.clone(), font.metrics.postscript_name.clone()),
+    };
+    let base_name = base_name.replace(' ', "");
+
+    pdf.type0_font(font_ref)
+        .base_font(Name(base_name.as_bytes()))
+        .encoding_predefined(Name(b"Identity-H"))
+        .descendant_font(cid_font_ref)
+        .to_unicode(cmap_ref);
+
+    let system_info = SystemInfo {
+        registry: Str(b"Adobe"),
+        ordering: Str(b"Identity"),
+        supplement: 0,
+    };
+
+    let mut cid = pdf.cid_font(cid_font_ref);
+    cid.subtype(if is_cff {
+        CidFontType::Type0
+    } else {
+        CidFontType::Type2
+    });
+    cid.base_font(Name(base_name.as_bytes()));
+    cid.system_info(system_info);
+    cid.font_descriptor(descriptor_ref);
+    cid.default_width(500.0);
+    let mut widths = cid.widths();
+    for &gid in font.used_gids.keys() {
+        let adv = face
+            .glyph_hor_advance(ttf_parser::GlyphId(gid))
+            .unwrap_or(0) as f32
+            * scale;
+        let c = font.cid(gid);
+        widths.same(c, c, adv);
+    }
+    widths.finish();
+    if !is_cff {
+        cid.cid_to_gid_map_predefined(Name(b"Identity"));
+    }
+    cid.finish();
+
+    let m = &font.metrics;
+    let mut desc = pdf.font_descriptor(descriptor_ref);
+    desc.name(Name(base_name.as_bytes()));
+    desc.flags(FontFlags::SYMBOLIC);
+    desc.bbox(Rect::new(
+        m.bbox[0] as f32 * scale,
+        m.bbox[1] as f32 * scale,
+        m.bbox[2] as f32 * scale,
+        m.bbox[3] as f32 * scale,
+    ));
+    desc.italic_angle(m.italic_angle);
+    desc.ascent(m.ascender as f32 * scale);
+    desc.descent(m.descender as f32 * scale);
+    desc.cap_height(m.cap_height as f32 * scale);
+    desc.stem_v(80.0);
+    if is_cff {
+        desc.font_file3(stream_ref);
+    } else {
+        desc.font_file2(stream_ref);
+    }
+    desc.finish();
+
+    let (payload, compressed) = maybe_compress(&font_data, compress);
+    let mut font_stream = pdf.stream(stream_ref, &payload);
+    if is_cff {
+        font_stream.pair(Name(b"Subtype"), Name(b"OpenType"));
+    } else {
+        font_stream.pair(Name(b"Length1"), font_data.len() as i32);
+    }
+    if compressed {
+        font_stream.filter(Filter::FlateDecode);
+    }
+    font_stream.finish();
+
+    let mut cmap = UnicodeCmap::new(Name(b"Custom"), system_info);
+    for (&gid, &ch) in &font.used_gids {
+        cmap.pair(font.cid(gid), ch);
+    }
+    let (cmap_payload, cmap_compressed) = maybe_compress(&cmap.finish(), compress);
+    let mut cmap_stream = pdf.stream(cmap_ref, &cmap_payload);
+    if cmap_compressed {
+        cmap_stream.filter(Filter::FlateDecode);
+    }
+    cmap_stream.finish();
+    Ok(())
+}
+
+/// Writes an image (or SVG form) XObject of unit size and returns its reference.
+fn write_image(
+    pdf: &mut Pdf,
+    alloc: &mut impl FnMut() -> Ref,
+    data: &ImageData,
+    compress: bool,
+) -> Result<Ref, PdfMakeError> {
+    let (w, h) = (data.pixel_width as i32, data.pixel_height as i32);
+    match &data.pixels {
+        ImagePixels::Jpeg {
+            data: jpg,
+            components,
+            invert_cmyk,
+        } => {
+            let r = alloc();
+            let mut x = pdf.image_xobject(r, jpg);
+            x.filter(Filter::DctDecode);
+            x.width(w);
+            x.height(h);
+            match components {
+                1 => x.color_space().device_gray(),
+                4 => x.color_space().device_cmyk(),
+                _ => x.color_space().device_rgb(),
+            }
+            x.bits_per_component(8);
+            if *invert_cmyk {
+                x.decode([1.0, 0.0, 1.0, 0.0, 1.0, 0.0, 1.0, 0.0]);
+            }
+            x.finish();
+            Ok(r)
+        }
+        ImagePixels::Raw {
+            color,
+            channels,
+            alpha,
+        } => {
+            let r = alloc();
+            let smask_ref = alpha.as_ref().map(|_| alloc());
+            let (payload, compressed) = maybe_compress(color, compress);
+            let mut x = pdf.image_xobject(r, &payload);
+            if compressed {
+                x.filter(Filter::FlateDecode);
+            }
+            x.width(w);
+            x.height(h);
+            if *channels == 1 {
+                x.color_space().device_gray();
+            } else {
+                x.color_space().device_rgb();
+            }
+            x.bits_per_component(8);
+            if let Some(s) = smask_ref {
+                x.s_mask(s);
+            }
+            x.finish();
+            if let (Some(s), Some(a)) = (smask_ref, alpha) {
+                let (payload, compressed) = maybe_compress(a, compress);
+                let mut m = pdf.image_xobject(s, &payload);
+                if compressed {
+                    m.filter(Filter::FlateDecode);
+                }
+                m.width(w);
+                m.height(h);
+                m.color_space().device_gray();
+                m.bits_per_component(8);
+                m.finish();
+            }
+            Ok(r)
+        }
+        #[cfg(feature = "svg")]
+        ImagePixels::Svg(tree) => {
+            let opts = svg2pdf::ConversionOptions {
+                compress,
+                ..Default::default()
+            };
+            let (chunk, svg_ref) = svg2pdf::to_chunk(tree, opts)
+                .map_err(|e| PdfMakeError::Render(format!("SVG conversion failed: {e}")))?;
+            let mut map: HashMap<Ref, Ref> = HashMap::new();
+            let chunk = chunk.renumber(|old| *map.entry(old).or_insert_with(&mut *alloc));
+            pdf.extend(&chunk);
+            map.get(&svg_ref)
+                .copied()
+                .ok_or_else(|| PdfMakeError::Render("SVG XObject missing after renumbering".into()))
+        }
+    }
 }

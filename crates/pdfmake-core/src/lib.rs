@@ -1,5 +1,7 @@
 pub mod callbacks;
+pub mod encrypt;
 pub mod fonts;
+pub mod images;
 pub mod layout;
 pub mod model;
 pub mod render;
@@ -21,9 +23,10 @@ pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
     Alignment, CallbackId, CallbackRef, Color, ContentInput, ContentNode, ContentObject, Dimension,
-    DocumentDefinition, DocumentInfo, DynamicContent, InlineTableLayout, LayoutColor, LayoutNumber,
-    PageBreak, PageMargins, PageOrientation, PageSize, Section, Style, TableDefinition,
-    TableHeights, TableLayoutSpec, TableWidths, UnbreakableOverflowPolicy,
+    DocumentDefinition, DocumentInfo, DynamicContent, ImageCover, ImageSource, InlineTableLayout,
+    LayoutColor, LayoutNumber, PageBreak, PageMargins, PageOrientation, PageSize, PdfPermissions,
+    Section, Style, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
+    UnbreakableOverflowPolicy,
 };
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};
 pub use vfs::VirtualFileSystem;
@@ -43,6 +46,10 @@ pub enum PdfMakeError {
     Callback(String),
     #[error("render error: {0}")]
     Render(String),
+    #[error("invalid image: {0}")]
+    InvalidImage(String),
+    #[error("encryption error: {0}")]
+    Encryption(String),
 }
 
 /// Options passed to `PdfMake::create_pdf`.
@@ -184,7 +191,7 @@ impl PdfMake {
         };
         let laid_out = layout::layout_document_with(doc_def, &self.fonts, &self.vfs, &layout_opts)?;
         let page_count = laid_out.pages.len();
-        let bytes = render::render_pdf(
+        let mut bytes = render::render_pdf(
             doc_def,
             &laid_out,
             &self.fonts,
@@ -192,6 +199,13 @@ impl PdfMake {
             options,
             callbacks,
         )?;
+        if let Some(settings) = encrypt::EncryptionSettings::from_document(
+            doc_def.user_password.as_deref(),
+            doc_def.owner_password.as_deref(),
+            doc_def.permissions.as_ref(),
+        ) {
+            bytes = encrypt::encrypt_pdf(&bytes, &settings)?;
+        }
         Ok(OutputDocument { bytes, page_count })
     }
 }

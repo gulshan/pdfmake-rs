@@ -1,6 +1,7 @@
 pub mod shaping;
 mod table;
 
+use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 use std::sync::Arc;
@@ -9,13 +10,16 @@ use crate::callbacks::{
     CallbackResolver, NodeInfo, NoopCallbackResolver, PageBreakContext, StartPosition,
 };
 use crate::fonts::{FontMetrics, FontRegistry, FontStyle};
+use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, ImageStore};
 use crate::layout::shaping::{shape_text, wrap_text_uax14, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
     Alignment, CallbackId, Color, ContentInput, ContentNode, ContentObject, Dimension,
-    DocumentDefinition, DynamicContent, InlineTableLayout, PageBreak, PageMargins, PageOrientation,
-    PageSize, Style, StyleRef, UnbreakableOverflowPolicy,
+    DocumentDefinition, DynamicContent, ImageSource, InlineTableLayout, PageBreak, PageMargins,
+    PageOrientation, PageSize, Style, StyleRef, UnbreakableOverflowPolicy,
 };
+
+type SharedImages = Rc<RefCell<ImageStore>>;
 use crate::table_layouts::TableLayout;
 use crate::vfs::VirtualFileSystem;
 use crate::PdfMakeError;
@@ -186,12 +190,27 @@ pub struct PositionedRect {
     pub opacity: f32,
 }
 
+/// A placed image/SVG; `y` is the top edge (top-down coordinates in PDF points).
+#[derive(Debug, Clone)]
+pub struct PositionedImage {
+    pub x: f32,
+    pub y: f32,
+    pub width: f32,
+    pub height: f32,
+    /// Index into `LayoutResult::images`.
+    pub image: usize,
+    pub opacity: f32,
+    /// Clip rectangle `[x, y, width, height]` (used by `cover`).
+    pub clip: Option<[f32; 4]>,
+}
+
 /// A drawable item on a page; items are painted in order.
 #[derive(Debug, Clone)]
 pub enum PageItem {
     Text(PositionedSpan),
     Line(PositionedLine),
     Rect(PositionedRect),
+    Image(PositionedImage),
 }
 
 /// A laid-out page ready for PDF rendering.
@@ -237,6 +256,13 @@ impl LaidOutPage {
             _ => None,
         })
     }
+
+    pub fn images(&self) -> impl Iterator<Item = &PositionedImage> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Image(img) => Some(img),
+            _ => None,
+        })
+    }
 }
 
 /// Complete laid-out document.
@@ -245,6 +271,8 @@ pub struct LayoutResult {
     pub pages: Vec<LaidOutPage>,
     /// Linear node list of the final layout pass (as seen by `pageBreakBefore`).
     pub nodes: Vec<NodeInfo>,
+    /// Decoded images referenced by `PageItem::Image`.
+    pub images: Vec<Arc<ImageData>>,
 }
 
 /// Inputs to layout beyond the document itself.
@@ -287,9 +315,10 @@ pub fn layout_document_with<'a>(
     let base = base_style(doc, fonts);
     let mut forced: HashSet<usize> = HashSet::new();
     let mut pass = 0usize;
+    let images: SharedImages = Rc::default();
 
     loop {
-        let (pages, records) = layout_body(doc, fonts, vfs, *opts, &forced, &base)?;
+        let (pages, records) = layout_body(doc, fonts, vfs, *opts, &forced, &base, &images)?;
         let nodes = build_node_infos(&pages, &records);
 
         if let (Some(cb), true) = (doc.page_break_before, pass < MAX_PAGE_BREAK_PASSES) {
@@ -319,8 +348,13 @@ pub fn layout_document_with<'a>(
         }
 
         let mut pages = pages;
-        add_dynamic_content(doc, fonts, vfs, *opts, &base, &mut pages)?;
-        return Ok(LayoutResult { pages, nodes });
+        add_dynamic_content(doc, fonts, vfs, *opts, &base, &images, &mut pages)?;
+        let images = std::mem::take(&mut images.borrow_mut().images);
+        return Ok(LayoutResult {
+            pages,
+            nodes,
+            images,
+        });
     }
 }
 
@@ -352,6 +386,7 @@ fn layout_body<'a>(
     opts: LayoutOptions<'a>,
     forced: &HashSet<usize>,
     base: &ResolvedStyle,
+    images: &SharedImages,
 ) -> Result<(Vec<LaidOutPage>, Vec<NodeRecord>), PdfMakeError> {
     let default_orientation = doc.page_orientation.unwrap_or(PageOrientation::Portrait);
     let default_page_size = doc
@@ -376,6 +411,8 @@ fn layout_body<'a>(
     );
     engine.track = true;
     engine.forced = forced.clone();
+    engine.images = images.clone();
+    engine.doc_images = doc.images.as_ref();
 
     if let Some(sections) = doc.sections.as_ref().filter(|s| !s.is_empty()) {
         for (idx, section) in sections.iter().enumerate() {
@@ -444,6 +481,7 @@ fn add_dynamic_content<'a>(
     vfs: &'a VirtualFileSystem,
     opts: LayoutOptions<'a>,
     base: &ResolvedStyle,
+    images: &SharedImages,
     pages: &mut [LaidOutPage],
 ) -> Result<(), PdfMakeError> {
     let count = pages.len();
@@ -462,6 +500,7 @@ fn add_dynamic_content<'a>(
             vfs,
             opts,
             base,
+            images,
             page_index: i,
             page_count: count,
             size,
@@ -489,6 +528,7 @@ struct DynamicCtx<'a, 'b> {
     vfs: &'a VirtualFileSystem,
     opts: LayoutOptions<'a>,
     base: &'b ResolvedStyle,
+    images: &'b SharedImages,
     page_index: usize,
     page_count: usize,
     size: PageSize,
@@ -545,6 +585,8 @@ impl<'a> DynamicCtx<'a, '_> {
             self.margins,
         );
         engine.fixed_area = true;
+        engine.images = self.images.clone();
+        engine.doc_images = self.doc.images.as_ref();
         engine.area_left = 0.0;
         engine.area_width = self.size.width.max(1.0);
         engine
@@ -602,6 +644,10 @@ struct LayoutEngine<'a> {
     /// Tables currently being laid out whose header rows repeat on new pages.
     table_stack: Vec<Rc<TableCtx<'a>>>,
     repeating_headers: bool,
+    /// Decoded images shared across engines and layout passes.
+    images: SharedImages,
+    /// Document-level `images` dictionary.
+    doc_images: Option<&'a HashMap<String, ImageSource>>,
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -635,6 +681,8 @@ impl<'a> LayoutEngine<'a> {
             fixed_area: false,
             table_stack: Vec::new(),
             repeating_headers: false,
+            images: Rc::default(),
+            doc_images: None,
         };
         engine.set_geometry(page_size, margins);
         engine
@@ -928,6 +976,8 @@ impl<'a> LayoutEngine<'a> {
             )?;
         } else if let Some(ref table) = obj.table {
             self.layout_table(table, obj.layout.as_ref(), &style)?;
+        } else if obj.image.is_some() || obj.svg.is_some() {
+            self.layout_image(obj, &style)?;
         }
 
         self.area_left = saved_left;
@@ -1082,12 +1132,63 @@ impl<'a> LayoutEngine<'a> {
                     (out.0 + LIST_INDENT, out.1 + LIST_INDENT)
                 } else if let Some(ref table) = obj.table {
                     self.measure_table(table, obj.layout.as_ref(), &s)?
+                } else if obj.image.is_some() || obj.svg.is_some() {
+                    let (_, data) = self.load_image(obj)?;
+                    let w = image_box(obj, &data).0;
+                    (w, w)
                 } else {
                     (0.0, 0.0)
                 };
                 Ok((mn + horiz, mx + horiz))
             }
         }
+    }
+
+    /// Loads (or fetches from the shared cache) the image or SVG of an object node.
+    fn load_image(&self, obj: &ContentObject) -> Result<(usize, Arc<ImageData>), PdfMakeError> {
+        let mut store = self.images.borrow_mut();
+        if let Some(ref src) = obj.image {
+            // Key by the resolved source so aliases of the same image share one XObject.
+            let key = self
+                .doc_images
+                .and_then(|m| m.get(src))
+                .map_or(src.as_str(), ImageSource::url);
+            store.get_or_load(key, || {
+                let bytes = resolve_image_bytes(src, self.doc_images, self.vfs)?;
+                decode_image(&bytes)
+            })
+        } else if let Some(ref markup) = obj.svg {
+            store.get_or_load(&format!("svg:{markup}"), || parse_svg(markup))
+        } else {
+            Err(PdfMakeError::InvalidDocument("node has no image".into()))
+        }
+    }
+
+    fn layout_image(
+        &mut self,
+        obj: &ContentObject,
+        style: &ResolvedStyle,
+    ) -> Result<(), PdfMakeError> {
+        let (image, data) = self.load_image(obj)?;
+        let (w, h, draw, clip) = image_box(obj, &data);
+        self.ensure_space(h)?;
+        let x = match style.alignment {
+            Alignment::Left | Alignment::Justify => self.area_left,
+            Alignment::Center => self.area_left + ((self.area_width - w) * 0.5).max(0.0),
+            Alignment::Right => self.area_left + (self.area_width - w).max(0.0),
+        };
+        let y = self.cursor_y;
+        self.push_item(PageItem::Image(PositionedImage {
+            x: x + draw[0],
+            y: y + draw[1],
+            width: draw[2],
+            height: draw[3],
+            image,
+            opacity: obj.opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+            clip: clip.then_some([x, y, w, h]),
+        }));
+        self.cursor_y += h;
+        Ok(())
     }
 
     /// Min = widest word; max = widest explicit line of the concatenated runs.
@@ -1448,6 +1549,47 @@ impl<'a> LayoutEngine<'a> {
         }
         Ok(())
     }
+}
+
+fn fixed_dimension(d: &Option<Dimension>) -> Option<f32> {
+    match d {
+        Some(Dimension::Fixed(v)) => Some(*v),
+        _ => None,
+    }
+}
+
+/// pdfmake image sizing. Returns `(box_w, box_h, [dx, dy, draw_w, draw_h], clip)`.
+fn image_box(obj: &ContentObject, data: &ImageData) -> (f32, f32, [f32; 4], bool) {
+    let (iw, ih) = (data.width.max(f32::EPSILON), data.height.max(f32::EPSILON));
+    if let Some([fw, fh]) = obj.fit {
+        let factor = if iw / ih > fw / fh.max(f32::EPSILON) {
+            fw / iw
+        } else {
+            fh / ih
+        };
+        let (w, h) = (iw * factor, ih * factor);
+        return (w, h, [0.0, 0.0, w, h], false);
+    }
+    if let Some(ref cover) = obj.cover {
+        let bw = cover.width.or(fixed_dimension(&obj.width)).unwrap_or(iw);
+        let bh = cover.height.or(fixed_dimension(&obj.height)).unwrap_or(ih);
+        let factor = (bw / iw).max(bh / ih);
+        let (dw, dh) = (iw * factor, ih * factor);
+        let dx = match cover.align.as_deref() {
+            Some("left") => 0.0,
+            Some("right") => bw - dw,
+            _ => (bw - dw) / 2.0,
+        };
+        let dy = match cover.valign.as_deref() {
+            Some("top") => 0.0,
+            Some("bottom") => bh - dh,
+            _ => (bh - dh) / 2.0,
+        };
+        return (bw, bh, [dx, dy, dw, dh], true);
+    }
+    let w = fixed_dimension(&obj.width).unwrap_or(iw);
+    let h = fixed_dimension(&obj.height).unwrap_or(ih * w / iw);
+    (w, h, [0.0, 0.0, w, h], false)
 }
 
 fn flatten_text(node: &ContentNode) -> Option<String> {

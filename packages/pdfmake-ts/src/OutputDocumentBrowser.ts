@@ -29,7 +29,9 @@ export class OutputDocumentBrowser implements IOutputDocumentBrowser {
     private readonly docDefinition: unknown,
     private readonly options: PdfCreateOptions | undefined,
     private readonly defaultProgressCb: ((progress: number) => void) | null,
-    private readonly registeredTableLayouts: Record<string, CustomTableLayout> = {}
+    private readonly registeredTableLayouts: Record<string, CustomTableLayout> = {},
+    /** Fetches remote resources referenced by the (sanitized) document into the VFS. */
+    private readonly prepareResources?: (docDefinition: unknown) => Promise<void>
   ) {}
 
   private generate(openActionAsPrint: boolean): Promise<WasmOutputHandle> {
@@ -43,6 +45,7 @@ export class OutputDocumentBrowser implements IOutputDocumentBrowser {
         this.docDefinition,
         tableLayouts
       );
+      await this.prepareResources?.(sanitized);
       const progressCb = this.options?.progressCallback ?? this.defaultProgressCb ?? null;
       const coreOptions = {
         openActionAsPrint,

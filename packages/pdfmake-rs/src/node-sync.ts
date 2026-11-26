@@ -45,8 +45,11 @@ export function createPdfMake(): PdfMakeNodeSync {
       write: (filename) => writeFileSync(filename, buffer()),
     };
   };
+  const renderSync: PdfMakeNodeSync["renderSync"] = (docDefinition, options) =>
+    createPdf(docDefinition, options).getBuffer();
   return Object.assign(configApi(engine, initWasm), {
     initWasmSync,
+    renderSync,
     setLocalAccessPolicy: (policy: Parameters<PdfMakeNodeSync["setLocalAccessPolicy"]>[0]) =>
       setLocalAccessPolicy(engine, policy),
     createPdf,
@@ -55,3 +58,7 @@ export function createPdfMake(): PdfMakeNodeSync {
 
 const pdfMake: PdfMakeNodeSync = createPdfMake();
 export default pdfMake;
+
+/** `renderSync` of the default instance. */
+export const renderSync: PdfMakeNodeSync["renderSync"] = (docDefinition, options) =>
+  pdfMake.renderSync(docDefinition, options);

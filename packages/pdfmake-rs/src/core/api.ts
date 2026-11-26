@@ -17,7 +17,8 @@ import type { ResourceRefs } from "./resources.js";
 export type LocalFileLoader = (engine: Engine, resources: ResourceRefs, held: string[]) => void;
 
 export function configApi(engine: Engine, initWasm: (source?: WasmSource) => Promise<void>): PdfMakeConfig {
-  return {
+  const dispose = () => engines.dispose(engine);
+  const api = {
     get fonts(): TFontDictionary {
       return engine.fonts;
     },
@@ -75,7 +76,13 @@ export function configApi(engine: Engine, initWasm: (source?: WasmSource) => Pro
     unregisterUrlProtocol: (protocol) => unregisterProtocol(engine.resolver, protocol),
     setUrlResourceConcurrency: (limit) => setConcurrency(engine.resolver, limit),
     initWasm,
-  };
+    dispose,
+  } satisfies Omit<PdfMakeConfig, typeof Symbol.dispose>;
+  // Runtimes without explicit resource management have no `Symbol.dispose`; `dispose()` works.
+  if (typeof Symbol.dispose === "symbol") {
+    Object.defineProperty(api, Symbol.dispose, { value: dispose });
+  }
+  return api as PdfMakeConfig;
 }
 
 /** Async generation: load the module, download URLs, read local files, render. */
@@ -87,12 +94,15 @@ export async function generate(
   loadWasm: () => Promise<void>,
   loadLocalFiles?: LocalFileLoader,
 ): Promise<Rendered> {
+  const signal = options?.signal;
+  signal?.throwIfAborted();
   await loadWasm();
   const job = engines.prepare(engine, docDefinition, options);
   const held: string[] = [];
   try {
     loadLocalFiles?.(engine, job.resources, held);
-    await engines.downloadUrls(engine, job.resources, held);
+    await engines.downloadUrls(engine, job.resources, held, signal);
+    signal?.throwIfAborted();
     return engines.render(engine, job, openActionAsPrint);
   } finally {
     engines.releaseLoaded(engine, held);
@@ -108,6 +118,7 @@ export function generateSync(
   loadWasm: () => void,
   loadLocalFiles?: LocalFileLoader,
 ): Rendered {
+  options?.signal?.throwIfAborted();
   loadWasm();
   const job = engines.prepare(engine, docDefinition, options);
   const held: string[] = [];

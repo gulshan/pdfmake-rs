@@ -14,6 +14,8 @@ export interface OutputDocumentNode {
   getStream(): Promise<Readable>;
   /** Writes the PDF to a file. */
   write(filename: string): Promise<void>;
+  /** pdfmake-rs extension. */
+  getPageCount(): Promise<number>;
 }
 
 /** pdfmake-compatible API for Node.js (`import pdfMake from "pdfmake-rs"`). */
@@ -21,6 +23,8 @@ export interface PdfMakeNode extends PdfMakeConfig {
   /** Allows or denies reading font and image paths from disk. */
   setLocalAccessPolicy(policy: LocalAccessPolicy | null | undefined): void;
   createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentNode;
+  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
+  render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Buffer>;
 }
 
 /** Generated document (Node.js, sync API). */
@@ -44,4 +48,6 @@ export interface PdfMakeNodeSync extends PdfMakeConfig {
   initWasmSync(source?: WasmSyncSource): void;
   setLocalAccessPolicy(policy: LocalAccessPolicy | null | undefined): void;
   createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentNodeSync;
+  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
+  renderSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Buffer;
 }

@@ -31,6 +31,7 @@ export function createPdfMake(): PdfMakeBrowser {
       getDataUrl: async () => toDataUrl(toBase64(await bytes())),
       getBlob: async () => toBlob(await bytes()),
       getStream: async () => toReadableStream(await bytes()),
+      getPageCount: async () => (await pdf.main()).pageCount,
       download: async (fileName) => downloadPdf(await bytes(), fileName),
       async open(win) {
         const target = openWindow(win);
@@ -42,8 +43,12 @@ export function createPdfMake(): PdfMakeBrowser {
       },
     };
   };
-  return Object.assign(configApi(engine, initWasm), { createPdf });
+  const render: PdfMakeBrowser["render"] = (docDefinition, options) => createPdf(docDefinition, options).getBuffer();
+  return Object.assign(configApi(engine, initWasm), { createPdf, render });
 }
 
 const pdfMake: PdfMakeBrowser = createPdfMake();
 export default pdfMake;
+
+/** `render` of the default instance. */
+export const render: PdfMakeBrowser["render"] = (docDefinition, options) => pdfMake.render(docDefinition, options);

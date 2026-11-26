@@ -41,9 +41,12 @@ export function createPdfMake(): PdfMakeNode {
       getBlob: async () => toBlob(await buffer()),
       getStream: async () => Readable.from([await buffer()]),
       write: async (filename) => writeFile(filename, await buffer()),
+      getPageCount: async () => (await pdf.main()).pageCount,
     };
   };
+  const render: PdfMakeNode["render"] = (docDefinition, options) => createPdf(docDefinition, options).getBuffer();
   return Object.assign(configApi(engine, initWasm), {
+    render,
     setLocalAccessPolicy: (policy: Parameters<PdfMakeNode["setLocalAccessPolicy"]>[0]) =>
       setLocalAccessPolicy(engine, policy),
     createPdf,
@@ -52,3 +55,6 @@ export function createPdfMake(): PdfMakeNode {
 
 const pdfMake: PdfMakeNode = createPdfMake();
 export default pdfMake;
+
+/** `render` of the default instance. */
+export const render: PdfMakeNode["render"] = (docDefinition, options) => pdfMake.render(docDefinition, options);

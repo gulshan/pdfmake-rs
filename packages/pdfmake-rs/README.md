@@ -87,14 +87,36 @@ are used without `addFonts`; until those files are added, that entry is ignored.
 
 The default export is one shared instance, like pdfmake's. `createPdfMake()` returns an
 independent one with its own fonts, files and settings, for servers that render for several
-tenants. The browser builds also export `downloadPdf(bytes, name)` and `openPdf(bytes, win)`.
+tenants; `dispose()` (or `using`) frees its WebAssembly memory when it is no longer needed:
+
+```js
+import { createPdfMake } from "pdfmake-rs";
+
+using tenant = createPdfMake();
+tenant.addFontContainer(fonts);
+const pdf = await tenant.render(docDefinition); // = createPdf(docDefinition).getBuffer()
+```
+
+`render(doc, options)` (async entries) and `renderSync(doc, options)` (sync entries) are also
+exported for the default instance. Async documents have `getPageCount()`, sync documents a
+`pageCount` property.
+
+Pass `{ signal }` (an `AbortSignal`) in the options to cancel a document: its results reject with
+the signal's reason and downloads no other document waits for are aborted (protocol handlers
+receive the signal as their third argument). Rendering itself is one synchronous step and is not
+interrupted.
+
+The browser builds also export `downloadPdf(bytes, name)` and `openPdf(bytes, win)`.
 
 ## Differences from pdfmake
 
-- Extra API: `initWasm`, `initWasmSync`, `createPdfMake`, `registerUrlProtocol`,
-  `unregisterUrlProtocol`, `setUrlResourceConcurrency`, `pageCount` on sync documents, font
-  sources as bytes (`{ Roboto: { normal: uint8Array } }`), async URL access policies, and the
+- Extra API: `initWasm`, `initWasmSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,
+  `getPageCount()`/`pageCount`, the `signal` option, `registerUrlProtocol`,
+  `unregisterUrlProtocol`, `setUrlResourceConcurrency`, font sources as bytes
+  (`{ Roboto: { normal: uint8Array } }`), async URL access policies, and the
   `unbreakableOverflow` document setting.
+- Without a `Roboto` family, text without a `font` uses the first registered family (pdfmake
+  reports an error).
 - `getStream()` returns a web `ReadableStream` in browsers and a Node.js `Readable` in Node.js
   (pdfmake returns a pdfkit stream).
 - Node.js: the URL and local access policy warnings are printed once per instance, when a URL or

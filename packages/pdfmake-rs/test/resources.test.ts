@@ -39,7 +39,7 @@ describe("collectResources", () => {
 });
 
 describe("resolveUrl", () => {
-  it("limits parallel downloads and shares concurrent requests for one URL", async () => {
+  it("limits parallel downloads", async () => {
     const resolver = createUrlResolver();
     setConcurrency(resolver, 2);
     let active = 0;
@@ -53,11 +53,29 @@ describe("resolveUrl", () => {
       active--;
       return new TextEncoder().encode(url);
     });
-    const urls = ["a", "b", "c", "d", "a"].map((s) => `test://${s}`);
+    const urls = ["a", "b", "c", "d", "e"].map((s) => `test://${s}`);
     const results = await Promise.all(urls.map((url) => resolveUrl(resolver, url)));
-    expect(new TextDecoder().decode(results[4])).toBe("test://a");
-    expect(calls).toBe(4);
+    expect(new TextDecoder().decode(results[4])).toBe("test://e");
+    expect(calls).toBe(5);
     expect(peak).toBe(2);
+  });
+
+  it("stops waiting for a slot when the signal aborts", async () => {
+    const resolver = createUrlResolver();
+    setConcurrency(resolver, 1);
+    let release = () => {};
+    registerProtocol(resolver, "test", (url) =>
+      url.endsWith("slow")
+        ? new Promise((r) => (release = () => r(new Uint8Array([1]))))
+        : Promise.resolve(new Uint8Array([2])),
+    );
+    const slow = resolveUrl(resolver, "test://slow");
+    const controller = new AbortController();
+    const queued = resolveUrl(resolver, "test://queued", undefined, controller.signal);
+    controller.abort(new Error("stop"));
+    release();
+    await expect(slow).resolves.toEqual(new Uint8Array([1]));
+    await expect(queued).rejects.toThrow("stop");
   });
 
   it("rejects URLs denied by the access policy", async () => {

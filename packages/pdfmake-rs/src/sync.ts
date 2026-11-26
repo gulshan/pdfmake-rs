@@ -43,8 +43,14 @@ export function createPdfMake(): PdfMakeBrowserSync {
       },
     };
   };
-  return Object.assign(configApi(engine, loadWasm), { initWasmSync: loadWasmSync, createPdf });
+  const renderSync: PdfMakeBrowserSync["renderSync"] = (docDefinition, options) =>
+    createPdf(docDefinition, options).getBuffer();
+  return Object.assign(configApi(engine, loadWasm), { initWasmSync: loadWasmSync, createPdf, renderSync });
 }
 
 const pdfMake: PdfMakeBrowserSync = createPdfMake();
 export default pdfMake;
+
+/** `renderSync` of the default instance. */
+export const renderSync: PdfMakeBrowserSync["renderSync"] = (docDefinition, options) =>
+  pdfMake.renderSync(docDefinition, options);

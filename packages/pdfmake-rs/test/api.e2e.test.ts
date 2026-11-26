@@ -1,0 +1,102 @@
+// End-to-end: render helpers, page counts, AbortSignal, dispose and the default font.
+// Requires `pnpm build:wasm` (skipped when src/wasm is not built).
+import fs from "node:fs";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { describe, expect, it } from "vitest";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const wasmDir = path.join(here, "..", "src", "wasm");
+const built =
+  fs.existsSync(path.join(wasmDir, "pdfmake_wasm_bg.wasm")) && fs.existsSync(path.join(wasmDir, "pdfmake_wasm.js"));
+
+const PNG_1X1 = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+  "base64",
+);
+const twoPages = { content: [{ text: "one", pageBreak: "after" as const }, "two"] };
+const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
+
+describe.skipIf(!built)("api extras", async () => {
+  const node = await import("../src/node.js");
+  const sync = await import("../src/node-sync.js");
+
+  it("renders in one call and reports page counts", async () => {
+    const pdfMake = node.createPdfMake();
+    const bytes = await pdfMake.render(twoPages);
+    expect(Buffer.isBuffer(bytes) && bytes.toString("latin1", 0, 5)).toBe("%PDF-");
+    expect(await pdfMake.createPdf(twoPages).getPageCount()).toBe(2);
+    expect((await node.render(twoPages)).equals(bytes)).toBe(true);
+
+    expect(sync.createPdfMake().renderSync(twoPages).equals(bytes)).toBe(true);
+    expect(sync.renderSync(twoPages).equals(bytes)).toBe(true);
+  });
+
+  it("cancels documents with an AbortSignal, keeping downloads other documents share", async () => {
+    const pdfMake = node.createPdfMake();
+    pdfMake.setUrlAccessPolicy(() => true);
+    let cancelledDownloads = 0;
+    let finish = () => {};
+    pdfMake.registerUrlProtocol(
+      "test",
+      (_url, _headers, signal) =>
+        new Promise((resolve, reject) => {
+          finish = () => resolve(PNG_1X1);
+          signal?.addEventListener("abort", () => {
+            cancelledDownloads++;
+            reject(signal.reason);
+          });
+        }),
+    );
+    const doc = { content: [{ image: "test://dot.png" }] };
+
+    const controller = new AbortController();
+    const cancelled = pdfMake.render(doc, { signal: controller.signal });
+    const other = pdfMake.render(doc);
+    await tick();
+    controller.abort(new Error("cancelled"));
+    await expect(cancelled).rejects.toThrow("cancelled");
+    expect(cancelledDownloads).toBe(0); // the other document still waits for it
+    finish();
+    await expect(other).resolves.toBeInstanceOf(Buffer);
+
+    const alone = new AbortController();
+    const single = pdfMake.render(doc, { signal: alone.signal });
+    await tick();
+    alone.abort(new Error("stop"));
+    await expect(single).rejects.toThrow("stop");
+    expect(cancelledDownloads).toBe(1);
+
+    await expect(pdfMake.render(doc, { signal: AbortSignal.abort(new Error("early")) })).rejects.toThrow("early");
+    expect(() => sync.createPdfMake().renderSync(twoPages, { signal: AbortSignal.abort(new Error("sync")) })).toThrow(
+      "sync",
+    );
+  });
+
+  it("frees an instance with dispose() or `using`", async () => {
+    const pdfMake = node.createPdfMake();
+    await pdfMake.render(twoPages);
+    pdfMake.dispose();
+    await expect(pdfMake.render(twoPages)).rejects.toThrow(/disposed/);
+
+    let escaped: ReturnType<typeof sync.createPdfMake> | undefined;
+    {
+      using scoped = sync.createPdfMake();
+      expect(scoped.renderSync(twoPages).length).toBeGreaterThan(0);
+      escaped = scoped;
+    }
+    expect(() => escaped?.renderSync(twoPages)).toThrow(/disposed/);
+  });
+
+  it("uses the first registered family when Roboto is not registered", () => {
+    const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
+      const pdfMake = sync.createPdfMake();
+      pdfMake.setFonts(fonts);
+      return Buffer.from(pdfMake.renderSync({ compress: false, content: ["x"] }))
+        .toString("latin1")
+        .match(/\/BaseFont \/([\w-]+)/)?.[1];
+    };
+    expect(baseFont({ Times: { normal: "Times-Roman" }, Courier: { normal: "Courier" } })).toBe("Times-Roman");
+    expect(baseFont({ Courier: { normal: "Courier" }, Times: { normal: "Times-Roman" } })).toBe("Courier");
+  });
+});

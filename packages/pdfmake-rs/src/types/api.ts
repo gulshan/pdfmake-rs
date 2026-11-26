@@ -1,6 +1,14 @@
 import type { CustomTableLayout, TDocumentDefinitions } from "./document.js";
 import type { TFontContainer, TFontDictionary, TVirtualFileSystem } from "./fonts.js";
 
+declare global {
+  // `Symbol.dispose` (explicit resource management) for targets whose lib lacks it, declared
+  // the way @types/node does.
+  interface SymbolConstructor {
+    readonly dispose: unique symbol;
+  }
+}
+
 export type ProgressCallback = (progress: number) => void;
 
 /** Options of `createPdf`. */
@@ -11,6 +19,12 @@ export interface CreatePdfOptions {
   progressCallback?: ProgressCallback;
   /** Makes the PDF open the print dialog when opened (used by `print()`). */
   openActionAsPrint?: boolean;
+  /**
+   * pdfmake-rs extension: cancels the document. Downloads that no other document waits for
+   * are aborted and the results reject with the signal's reason. Rendering itself runs in one
+   * synchronous step and is not interrupted.
+   */
+  signal?: AbortSignal;
 }
 
 /** @deprecated Use `CreatePdfOptions`. */
@@ -20,7 +34,11 @@ export type PdfCreateOptions = CreatePdfOptions;
 export type UrlAccessPolicy = (url: string) => boolean | Promise<boolean>;
 
 /** Downloads one URL; registered per protocol with `registerUrlProtocol`. */
-export type UrlProtocolHandler = (url: string, headers?: Record<string, string>) => Promise<Uint8Array>;
+export type UrlProtocolHandler = (
+  url: string,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+) => Promise<Uint8Array>;
 
 /** Source of the `.wasm` binary: bytes, a compiled module, a URL or a `fetch` response. */
 export type WasmSource = BufferSource | WebAssembly.Module | URL | string | Response | Promise<Response>;
@@ -70,6 +88,13 @@ export interface PdfMakeConfig {
    * loading has started.
    */
   initWasm(source?: WasmSource): Promise<void>;
+
+  /**
+   * pdfmake-rs extension: frees this instance's WebAssembly memory (fonts and VFS files) and
+   * cancels its downloads. Creating PDFs afterwards throws. Also `using pdfMake = createPdfMake()`.
+   */
+  dispose(): void;
+  [Symbol.dispose](): void;
 }
 
 /** Generated document (async API). The PDF is generated once, on first use. */
@@ -80,6 +105,8 @@ export interface OutputDocument {
   getBlob(): Promise<Blob>;
   /** A web `ReadableStream` (pdfmake returns a pdfkit stream). */
   getStream(): Promise<ReadableStream<Uint8Array>>;
+  /** pdfmake-rs extension. */
+  getPageCount(): Promise<number>;
 }
 
 export interface OutputDocumentBrowser extends OutputDocument {
@@ -93,6 +120,8 @@ export interface OutputDocumentBrowser extends OutputDocument {
 /** pdfmake-compatible API for browsers (`import pdfMake from "pdfmake-rs"`). */
 export interface PdfMakeBrowser extends PdfMakeConfig {
   createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentBrowser;
+  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
+  render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Uint8Array>;
 }
 
 /** Generated document (sync API). The PDF is generated once, on first use. */
@@ -119,4 +148,6 @@ export interface PdfMakeBrowserSync extends PdfMakeConfig {
   /** Loads the WebAssembly module from bytes or a compiled module, synchronously. */
   initWasmSync(source: WasmSyncSource): void;
   createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentBrowserSync;
+  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
+  renderSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Uint8Array;
 }

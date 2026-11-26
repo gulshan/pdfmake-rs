@@ -7,11 +7,10 @@ export interface UrlResolver {
   concurrency: number;
   active: number;
   waiting: Array<() => void>;
-  inFlight: Map<string, Promise<Uint8Array>>;
 }
 
 export function createUrlResolver(): UrlResolver {
-  return { policy: null, protocols: new Map(), concurrency: 4, active: 0, waiting: [], inFlight: new Map() };
+  return { policy: null, protocols: new Map(), concurrency: 4, active: 0, waiting: [] };
 }
 
 const normalizeProtocol = (protocol: string) => protocol.replace(/:(\/\/)?$/, "").toLowerCase();
@@ -32,40 +31,41 @@ export function setConcurrency(resolver: UrlResolver, limit: number): void {
   resolver.concurrency = Math.max(1, Math.floor(limit));
 }
 
-/** Downloads `url`; concurrent requests for the same URL share one download. */
-export function resolveUrl(resolver: UrlResolver, url: string, headers?: Record<string, string>): Promise<Uint8Array> {
-  let pending = resolver.inFlight.get(url);
-  if (!pending) {
-    pending = withSlot(resolver, () => load(resolver, url, headers)).finally(() => resolver.inFlight.delete(url));
-    resolver.inFlight.set(url, pending);
-  }
-  return pending;
-}
-
-async function withSlot<T>(resolver: UrlResolver, task: () => Promise<T>): Promise<T> {
+/**
+ * Downloads `url` once a slot is free (requests for the same URL are shared by the engine);
+ * `signal` cancels the wait and is passed to the protocol handler.
+ */
+export async function resolveUrl(
+  resolver: UrlResolver,
+  url: string,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
   while (resolver.active >= resolver.concurrency) {
+    signal?.throwIfAborted();
     await new Promise<void>((resolve) => resolver.waiting.push(resolve));
   }
+  signal?.throwIfAborted();
   resolver.active++;
   try {
-    return await task();
+    if (resolver.policy && !(await resolver.policy(url))) {
+      throw new Error(`URL access denied by policy: ${url}`);
+    }
+    const handler = resolver.protocols.get(url.split(":")[0]?.toLowerCase() ?? "") ?? fetchUrl;
+    return await handler(url, headers, signal);
   } finally {
     resolver.active--;
     resolver.waiting.shift()?.();
   }
 }
 
-async function load(resolver: UrlResolver, url: string, headers?: Record<string, string>): Promise<Uint8Array> {
-  if (resolver.policy && !(await resolver.policy(url))) {
-    throw new Error(`URL access denied by policy: ${url}`);
-  }
-  const handler = resolver.protocols.get(url.split(":")[0]?.toLowerCase() ?? "") ?? fetchUrl;
-  return handler(url, headers);
-}
-
 /** Default download with `fetch`. */
-export async function fetchUrl(url: string, headers?: Record<string, string>): Promise<Uint8Array> {
-  const response = await fetch(url, headers ? { headers } : undefined);
+export async function fetchUrl(
+  url: string,
+  headers?: Record<string, string>,
+  signal?: AbortSignal,
+): Promise<Uint8Array> {
+  const response = await fetch(url, { headers, signal });
   if (!response.ok) {
     throw new Error(`Failed to fetch resource ${url}: ${response.status} ${response.statusText}`);
   }

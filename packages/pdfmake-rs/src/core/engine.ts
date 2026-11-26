@@ -21,6 +21,8 @@ interface LoadedFile {
   ready: Promise<void>;
   done: boolean;
   url: boolean;
+  /** Cancels the download once no document waits for it. */
+  controller?: AbortController;
 }
 
 export interface Engine {
@@ -50,6 +52,7 @@ export interface Engine {
   loaded: Map<string, LoadedFile>;
   /** Prints a one-time warning; set by the Node.js entry points. */
   warn: ((key: string, message: string) => void) | null;
+  disposed: boolean;
 }
 
 /** pdfmake's default font dictionary in browsers, for files from its `vfs_fonts.js`. */
@@ -80,6 +83,7 @@ export function createEngine(defaultFonts: TFontDictionary = {}): Engine {
     localAccessPolicy: null,
     loaded: new Map(),
     warn: null,
+    disposed: false,
   };
   addFonts(engine, defaultFonts);
   engine.defaultFamilies = new Set(Object.keys(defaultFonts));
@@ -156,20 +160,27 @@ function reuseLoaded(engine: Engine, name: string, held: string[]): LoadedFile |
   return file;
 }
 
-/** Records a file loaded for a document; `ready` settles when its bytes are in the VFS. */
+/**
+ * Records a file loaded for a document. Without `load` the bytes are already in the VFS;
+ * otherwise `load` fetches them, with a signal that aborts once no document needs them.
+ */
 export function trackLoaded(
   engine: Engine,
   name: string,
   url: boolean,
   held: string[],
-  ready?: Promise<Uint8Array>,
+  load?: (signal: AbortSignal) => Promise<Uint8Array>,
 ): void {
-  const file: LoadedFile = { refs: 1, ready: Promise.resolve(), done: ready === undefined, url };
-  if (ready) {
-    file.ready = ready.then(
+  const file: LoadedFile = { refs: 1, ready: Promise.resolve(), done: load === undefined, url };
+  if (load) {
+    file.controller = new AbortController();
+    file.ready = load(file.controller.signal).then(
       (bytes) => {
-        writeFile(engine, name, bytes);
-        file.done = true;
+        // Not written when every document that wanted it gave up meanwhile.
+        if (engine.loaded.get(name) === file) {
+          writeFile(engine, name, bytes);
+          file.done = true;
+        }
       },
       (error: unknown) => {
         if (engine.loaded.get(name) === file) {
@@ -191,7 +202,11 @@ export function releaseLoaded(engine: Engine, held: string[]): void {
       continue;
     }
     engine.loaded.delete(name);
-    removeFile(engine, name);
+    if (file.done) {
+      removeFile(engine, name);
+    } else {
+      file.controller?.abort();
+    }
   }
 }
 
@@ -205,8 +220,30 @@ export function clearUrlCache(engine: Engine): void {
   }
 }
 
-/** Downloads the URLs a document needs that are not in the VFS yet. */
-export async function downloadUrls(engine: Engine, refs: ResourceRefs, held: string[]): Promise<void> {
+/** Rejects with `signal`'s reason when it aborts before `promise` settles. */
+function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    signal.addEventListener("abort", onAbort, { once: true });
+    promise.then(resolve, reject).finally(() => signal.removeEventListener("abort", onAbort));
+  });
+}
+
+/**
+ * Downloads the URLs a document needs that are not in the VFS yet. When `signal` aborts, this
+ * rejects at once; downloads no other document waits for are cancelled when the caller
+ * releases `held`.
+ */
+export async function downloadUrls(
+  engine: Engine,
+  refs: ResourceRefs,
+  held: string[],
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
   const waits: Promise<void>[] = [];
   for (const { url, headers } of refs.urls) {
     const loaded = reuseLoaded(engine, url, held);
@@ -219,11 +256,11 @@ export async function downloadUrls(engine: Engine, refs: ResourceRefs, held: str
           "No URL access policy defined. Consider using setUrlAccessPolicy() to restrict external resource downloads.",
         );
       }
-      trackLoaded(engine, url, true, held, resolveUrl(engine.resolver, url, headers));
+      trackLoaded(engine, url, true, held, (download) => resolveUrl(engine.resolver, url, headers, download));
       waits.push(engine.loaded.get(url)!.ready);
     }
   }
-  await Promise.all(waits);
+  await abortable(Promise.all(waits), signal);
 }
 
 /** Sync API: URLs must already be in the VFS (added by the user or cached). */
@@ -271,6 +308,21 @@ export interface Rendered {
 const isObject = (value: unknown): value is Record<string, unknown> =>
   value !== null && typeof value === "object" && !Array.isArray(value);
 
+/**
+ * Frees the instance's WebAssembly memory (fonts and VFS files) and cancels its downloads.
+ * Creating PDFs afterwards throws.
+ */
+export function dispose(engine: Engine): void {
+  engine.disposed = true;
+  for (const file of engine.loaded.values()) {
+    file.controller?.abort();
+  }
+  engine.loaded.clear();
+  engine.pending.clear();
+  engine.instance?.free();
+  engine.instance = null;
+}
+
 /** Validates arguments like pdfmake does (synchronously, in `createPdf`). */
 export function validateArguments(docDefinition: unknown, options: unknown): void {
   if (!isObject(docDefinition)) {
@@ -296,6 +348,9 @@ export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, opt
 }
 
 function instance(engine: Engine): WasmPdfMake {
+  if (engine.disposed) {
+    throw new Error("This pdfmake instance has been disposed");
+  }
   engine.instance ??= new WasmPdfMake();
   for (const [name, bytes] of engine.pending) {
     engine.instance.addVfsFile(name, bytes);

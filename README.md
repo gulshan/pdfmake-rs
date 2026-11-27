@@ -1,0 +1,56 @@
+# pdfmake-rs
+
+A Rust port of [pdfmake](https://github.com/bpampuch/pdfmake): the same document
+definitions, with the layout engine and PDF writer in Rust. Use it from JavaScript (compiled to
+WebAssembly, for browsers and Node.js) or natively from Rust.
+
+## Repository layout
+
+| Path                  | What                                                                          |
+| --------------------- | ----------------------------------------------------------------------------- |
+| `crates/pdfmake-core` | The engine: document model, layout, PDF output, Rust builder API              |
+| `crates/pdfmake-wasm` | WebAssembly bindings                                                          |
+| `packages/pdfmake-rs` | The npm package, with pdfmake's API ([README](packages/pdfmake-rs/README.md)) |
+| `tests/parity`        | Tests that compare output with pdfmake ([README](tests/parity/README.md))     |
+
+## Usage
+
+JavaScript:
+
+```js
+import pdfMake from "pdfmake-rs";
+
+const pdf = pdfMake.createPdf({ content: ["Hello"] });
+await pdf.write("hello.pdf"); // Node.js; pdf.download("hello.pdf") in a browser
+```
+
+Rust:
+
+```rust
+use pdfmake_core::build::*;
+use pdfmake_core::PdfMake;
+
+let doc = DocumentDefinition::new().content(nodes![text("Hello").bold()]);
+let pdf = PdfMake::new().render(&doc)?;
+```
+
+Fuller examples, the same invoice in both: [`invoice.ts`](packages/pdfmake-rs/examples/invoice.ts)
+(TypeScript) and [`invoice.rs`](crates/pdfmake-core/examples/invoice.rs) (Rust).
+
+## Building
+
+Requires Rust 1.88+, the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` (matching the
+`wasm-bindgen` crate version), Node.js and pnpm.
+
+```sh
+pnpm install
+pnpm build:wasm   # Rust -> WebAssembly
+pnpm build        # TypeScript package
+pnpm test         # package tests
+cargo test        # Rust tests
+pnpm parity       # compare with pdfmake
+```
+
+## License
+
+[MIT](LICENSE)

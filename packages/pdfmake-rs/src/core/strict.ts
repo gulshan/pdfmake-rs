@@ -14,8 +14,6 @@ const PDFMAKE_PROPERTIES = new Set([
   // other elements
   // text and styles
   "fontFeatures",
-  "markerColor",
-  "extends",
   // tables and columns
   "overlayPattern",
   "overlayOpacity",

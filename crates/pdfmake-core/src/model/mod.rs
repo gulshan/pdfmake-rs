@@ -1369,6 +1369,9 @@ pub const DEFAULT_TOC_ID: &str = "_default_";
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Style {
+    /// Named styles this style is based on (its own properties win, then later names).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub extends: Option<StyleNames>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub font: Option<String>,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1713,6 +1716,24 @@ impl PageMarginsSpec {
                 right: *right,
                 bottom: *bottom,
             },
+        }
+    }
+}
+
+/// `extends` of a named style: the names of the styles it is based on.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum StyleNames {
+    One(String),
+    Many(Vec<String>),
+}
+
+impl StyleNames {
+    pub fn names(&self) -> &[String] {
+        match self {
+            Self::One(name) => std::slice::from_ref(name),
+            Self::Many(names) => names,
         }
     }
 }

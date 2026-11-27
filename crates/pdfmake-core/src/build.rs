@@ -1322,6 +1322,12 @@ impl Style {
         self.decoration_thickness = Some(v);
         self
     }
+    /// Named styles this one is based on (its own properties win, then later names).
+    pub fn extends<S: Into<String>>(mut self, names: impl IntoIterator<Item = S>) -> Self {
+        let names = names.into_iter().map(Into::into).collect();
+        self.extends = Some(crate::model::StyleNames::Many(names));
+        self
+    }
 }
 
 /// Canvas vectors: `CanvasVector::rect(0.0, 0.0, 100.0, 20.0).color(Color::hex(0xeeeeee))`.

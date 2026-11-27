@@ -194,8 +194,8 @@ impl ResolvedStyle {
     fn apply_style_ref(&mut self, style: &StyleRef, named: Option<&HashMap<String, Style>>) {
         match style {
             StyleRef::Single(name) => {
-                if let Some(s) = named.and_then(|styles| styles.get(name)) {
-                    self.apply_style(s);
+                if let Some(styles) = named {
+                    self.apply_named_style(name, styles, &mut Vec::new());
                 }
             }
             StyleRef::Multiple(styles) => {
@@ -205,6 +205,30 @@ impl ResolvedStyle {
             }
             StyleRef::Inline(s) => self.apply_style(s),
         }
+    }
+
+    /// pdfmake `getStylePropertyFromStyle`: a style's own properties win over the styles it
+    /// `extends`, later ones over earlier ones (each name once per lookup path).
+    fn apply_named_style<'s>(
+        &mut self,
+        name: &'s str,
+        styles: &'s HashMap<String, Style>,
+        path: &mut Vec<&'s str>,
+    ) {
+        if path.contains(&name) {
+            return;
+        }
+        let Some(style) = styles.get(name) else {
+            return;
+        };
+        path.push(name);
+        if let Some(ref parents) = style.extends {
+            for parent in parents.names() {
+                self.apply_named_style(parent, styles, path);
+            }
+        }
+        path.pop();
+        self.apply_style(style);
     }
 
     fn apply_object(&mut self, obj: &ContentObject, named_styles: Option<&HashMap<String, Style>>) {

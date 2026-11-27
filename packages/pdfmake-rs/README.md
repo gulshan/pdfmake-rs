@@ -131,7 +131,7 @@ Cancelling with a `signal` rejects with the signal's reason instead.
 
 `createPdf(doc, { strict: true })` rejects before rendering when the document has properties the
 engine ignores; `error.properties` lists each with its path and whether it is `unsupported` (a
-pdfmake feature not rendered yet, such as `outline`) or `unknown` (often a typo, such as
+pdfmake feature not rendered yet, such as `snakingColumns`) or `unknown` (often a typo, such as
 `colour`). `strict: "warn"` logs them and renders anyway. Properties inside values that can take
 several shapes (such as a `header` object) are not checked.
 
@@ -171,6 +171,8 @@ several shapes (such as a `header` object) are not checked.
   PDF 1.7 whatever the `version` (AES-256). Like pdfmake, versions other than 1.3 add XMP
   metadata, and `subset` only adds the PDF/A or PDF/UA identification (and an sRGB output
   intent); `tagged` marks the PDF as tagged without tagging its content.
+- An outline entry opens at its line (pdfmake opens the top of its page), and closed entries
+  with children have a negative `Count`, as the PDF specification asks.
 - `fontFeatures` also accepts `{ liga: false }` and `"-liga"` to turn default features off.
 - Some document features are accepted but not rendered yet; see the header of
   `src/types/document.ts`.

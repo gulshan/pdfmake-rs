@@ -6,11 +6,6 @@ import { PdfMakeError, type UnknownProperty } from "./errors.js";
  * `types/document.ts`); any other ignored property is reported as unknown (often a typo).
  */
 const PDFMAKE_PROPERTIES = new Set([
-  // outlines
-  "outline",
-  "outlineText",
-  "outlineExpanded",
-  "outlineParentId",
   // tables and columns
   "overlayPattern",
   "overlayOpacity",

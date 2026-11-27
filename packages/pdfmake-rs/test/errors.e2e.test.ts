@@ -92,14 +92,14 @@ describe.skipIf(!built)("errors", async () => {
     const doc = {
       patterns: {},
       content: [
-        { text: "x", outline: true },
+        { columns: ["x"], snakingColumns: true },
         { text: "a", colour: "red" },
       ],
     } as never;
     const error = await caught(() => node.render(doc, { strict: true }));
     expect(error.code).toBe("UNKNOWN_PROPERTIES");
     expect(error.properties).toEqual([
-      { path: "content[0].outline", property: "outline", kind: "unsupported" },
+      { path: "content[0].snakingColumns", property: "snakingColumns", kind: "unsupported" },
       { path: "content[1].colour", property: "colour", kind: "unknown" },
       { path: "patterns", property: "patterns", kind: "unsupported" },
     ]);

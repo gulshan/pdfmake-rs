@@ -198,6 +198,11 @@ impl Toc {
         self
     }
     /// Without entries, leaves out the title too.
+    /// Also adds the entries to the PDF outline.
+    pub fn outlines(mut self) -> Self {
+        self.outlines = Some(true);
+        self
+    }
     pub fn hide_empty(mut self) -> Self {
         self.hide_empty = Some(true);
         self
@@ -511,6 +516,22 @@ pub trait Styled: Sized {
     /// Cell border colors: `[left, top, right, bottom]`.
     fn border_color(self, colors: [Option<ColorSpec>; 4]) -> Self {
         self.with(|o| o.border_color = Some(colors))
+    }
+    /// Adds this text node's first line to the PDF outline (bookmarks).
+    fn outline(self) -> Self {
+        self.with(|o| o.outline = Some(true))
+    }
+    /// Title of the outline entry (default: the node's text).
+    fn outline_text(self, title: impl Into<String>) -> Self {
+        self.with(|o| o.outline_text = Some(title.into()))
+    }
+    /// Shows the outline entry's children when the document opens.
+    fn outline_expanded(self) -> Self {
+        self.with(|o| o.outline_expanded = Some(true))
+    }
+    /// Nests the outline entry in the one of the node with this `id`.
+    fn outline_parent_id(self, id: impl Into<String>) -> Self {
+        self.with(|o| o.outline_parent_id = Some(id.into()))
     }
     /// Lists this text node in the default table of contents.
     fn toc_item(self) -> Self {

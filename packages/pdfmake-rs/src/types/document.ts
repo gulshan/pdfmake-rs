@@ -4,8 +4,8 @@
  * Every document typed with `@types/pdfmake`'s `TDocumentDefinitions` is assignable to
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
- * The engine accepts but does not render yet: outlines (including `toc.outlines`), patterns,
- * table cell overlays and `snakingColumns`.
+ * The engine accepts but does not render yet: patterns, table cell overlays and
+ * `snakingColumns`.
  */
 
 // ---------------------------------------------------------------- basic values
@@ -208,10 +208,13 @@ export interface ContentText extends ContentBase, ContentLink {
   tocStyle?: StyleReference;
   tocNumberStyle?: StyleReference;
   tocMargin?: Margins;
-  /** PDF outline (bookmark) entry. */
+  /** Adds the node's first line to the PDF outline (bookmarks). */
   outline?: boolean;
+  /** Title of the outline entry (default: the node's text). */
   outlineText?: string;
+  /** Shows the entry's children when the document opens. */
   outlineExpanded?: boolean;
+  /** `id` of the outline entry to nest this one in (an entry laid out before it). */
   outlineParentId?: string;
 }
 
@@ -450,6 +453,7 @@ export interface TableOfContent {
   hideEmpty?: boolean;
   sortBy?: "page" | "title";
   sortLocale?: string;
+  /** Also adds the entries to the PDF outline. */
   outlines?: boolean;
 }
 

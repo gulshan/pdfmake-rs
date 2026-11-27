@@ -390,6 +390,19 @@ pub struct NamedDestination {
     pub y: f32,
 }
 
+/// A PDF outline (bookmark) entry: the first line of a text node with `outline`, at the
+/// top-down point of its first inline.
+#[derive(Debug, Clone)]
+pub struct OutlineEntry {
+    /// The node's `id`, for entries nested in this one.
+    pub id: Option<String>,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub expanded: bool,
+    pub x: f32,
+    pub y: f32,
+}
+
 /// A file attachment annotation (pdfkit `fileAnnotation`); `rect` is `[x, y, width, height]`
 /// with `y` the top edge (top-down).
 #[derive(Debug, Clone)]
@@ -403,8 +416,9 @@ pub struct PositionedAttachment {
     pub appearance_bbox: Option<[f32; 4]>,
 }
 
-/// A drawable item on a page; items are painted in order. `Link`, `Destination` and
-/// `Attachment` are not painted: they become annotations and named destinations.
+/// A drawable item on a page; items are painted in order. `Link`, `Destination`,
+/// `Outline` and `Attachment` are not painted: they become annotations, named destinations
+/// and outline entries.
 #[derive(Debug, Clone)]
 pub enum PageItem {
     Text(PositionedSpan),
@@ -416,6 +430,7 @@ pub enum PageItem {
     Vector(PositionedVector),
     Link(LinkArea),
     Destination(NamedDestination),
+    Outline(OutlineEntry),
     Attachment(PositionedAttachment),
 }
 
@@ -456,6 +471,7 @@ impl PageItem {
             }
             PageItem::Link(l) => l.rect[1] += dy,
             PageItem::Destination(d) => d.y += dy,
+            PageItem::Outline(o) => o.y += dy,
             PageItem::Attachment(a) => a.rect[1] += dy,
         }
     }
@@ -569,6 +585,13 @@ impl LaidOutPage {
     pub fn destinations(&self) -> impl Iterator<Item = &NamedDestination> {
         self.items.iter().filter_map(|i| match i {
             PageItem::Destination(d) => Some(d),
+            _ => None,
+        })
+    }
+
+    pub fn outlines(&self) -> impl Iterator<Item = &OutlineEntry> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Outline(o) => Some(o),
             _ => None,
         })
     }
@@ -1336,6 +1359,9 @@ struct LayoutEngine<'a> {
     row_break_offset: f32,
     /// `id` of the text node being laid out: its first line becomes a named destination.
     pending_destination: Option<&'a str>,
+    /// The text node (or inline item) with `outline` being laid out: its first line
+    /// becomes an outline entry.
+    pending_outline: Option<&'a ContentObject>,
     /// Laying out an image, SVG, canvas, QR code or attachment with its own
     /// `absolutePosition`: it stays where it is placed, even when it does not fit.
     no_break: bool,
@@ -1371,6 +1397,21 @@ fn node_id(obj: &ContentObject) -> Option<&str> {
         .as_deref()
         .filter(|id| !id.is_empty())
         .or_else(|| obj.text.as_deref().and_then(in_node))
+}
+
+/// pdfmake `processLeaf`: the text node itself when it has `outline`, else the last of
+/// its inline items that has it.
+fn outline_source(obj: &ContentObject) -> Option<&ContentObject> {
+    if obj.outline == Some(true) {
+        return Some(obj);
+    }
+    match obj.text.as_deref() {
+        Some(ContentNode::Array(items)) => items.iter().rev().find_map(|item| match item {
+            ContentNode::Object(o) if o.outline == Some(true) => Some(&**o),
+            _ => None,
+        }),
+        _ => None,
+    }
 }
 
 impl<'a> LayoutEngine<'a> {
@@ -1411,6 +1452,7 @@ impl<'a> LayoutEngine<'a> {
             reserved_bottom: 0.0,
             row_break_offset: 0.0,
             pending_destination: None,
+            pending_outline: None,
             no_break: false,
         };
         engine.set_geometry(page_size, margins);
@@ -1695,8 +1737,10 @@ impl<'a> LayoutEngine<'a> {
 
         if let Some(ref text_node) = obj.text {
             self.pending_destination = node_id(obj);
+            self.pending_outline = outline_source(obj);
             let laid_out = self.layout_text_node(text_node, &style);
             self.pending_destination = None;
+            self.pending_outline = None;
             laid_out?;
         } else if let Some(ref stack) = obj.stack {
             for child in stack {
@@ -2644,13 +2688,29 @@ impl<'a> LayoutEngine<'a> {
                 let (run_height, run_ascender) = metrics[run];
                 let shift = style.baseline_shift();
                 if k == 0 {
-                    // pdfmake: the node's first line is its `id` destination, at the top of
-                    // the line's first inline.
+                    // pdfmake: the node's first line is its `id` destination (and outline
+                    // entry), at the top of the line's first inline.
+                    let y = y_baseline + shift - run_ascender;
                     if let Some(name) = self.pending_destination.take() {
                         self.push_item(PageItem::Destination(NamedDestination {
                             name: name.to_string(),
                             x,
-                            y: y_baseline + shift - run_ascender,
+                            y,
+                        }));
+                    }
+                    if let Some(src) = self.pending_outline.take() {
+                        self.push_item(PageItem::Outline(OutlineEntry {
+                            id: src.id.clone().filter(|id| !id.is_empty()),
+                            parent_id: src.outline_parent_id.clone(),
+                            title: src.outline_text.clone().unwrap_or_else(|| {
+                                src.text
+                                    .as_deref()
+                                    .and_then(flatten_text)
+                                    .unwrap_or_default()
+                            }),
+                            expanded: src.outline_expanded == Some(true),
+                            x,
+                            y,
                         }));
                     }
                 }

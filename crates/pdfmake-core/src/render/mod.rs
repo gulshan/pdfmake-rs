@@ -1,5 +1,6 @@
 mod files;
 mod meta;
+mod outline;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -365,7 +366,7 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationLine> {
         let span = match item {
             PageItem::Text(span) => span,
             // Not drawn: they do not end a line's decoration.
-            PageItem::Link(_) | PageItem::Destination(_) => continue,
+            PageItem::Link(_) | PageItem::Destination(_) | PageItem::Outline(_) => continue,
             _ => {
                 flush(group.take(), &mut out);
                 continue;
@@ -588,6 +589,7 @@ pub fn render_pdf(
         }
     }
 
+    let outlines = outline::write(&mut pdf, &mut alloc, layout, &page_ids);
     let files = files::EmbeddedFiles::collect(doc, layout, vfs, &mut alloc)?;
     let (embedded_tree, associated_files) = files.catalog_entries();
 
@@ -599,6 +601,11 @@ pub fn render_pdf(
         catalog.pages(pages_id);
         if let Some(ref lang) = doc.language {
             catalog.lang(TextStr(lang));
+        }
+        if let Some(outlines) = outlines {
+            // pdfkit: documents with an outline open with it shown.
+            catalog.outlines(outlines);
+            catalog.page_mode(pdf_writer::types::PageMode::UseOutlines);
         }
         let entries: [(&[u8], Option<Ref>); 4] = [
             (b"MarkInfo", catalog_refs.mark_info),
@@ -792,7 +799,10 @@ pub fn render_pdf(
                     continue;
                 }
                 // Annotations and destinations are written outside the content stream.
-                PageItem::Link(_) | PageItem::Destination(_) | PageItem::Attachment(_) => continue,
+                PageItem::Link(_)
+                | PageItem::Destination(_)
+                | PageItem::Outline(_)
+                | PageItem::Attachment(_) => continue,
                 PageItem::Vector(v) => {
                     content.save_state();
                     let gs_key = (opacity_key(v.fill_opacity), opacity_key(v.stroke_opacity));

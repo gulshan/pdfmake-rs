@@ -1,0 +1,16 @@
+{
+  "styles": { "h1": { "fontSize": 18, "bold": true }, "h2": { "fontSize": 14, "bold": true } },
+  "content": [
+    { "toc": { "title": { "text": "Contents", "style": "h1" }, "outlines": true } },
+    { "text": "Chapter one", "style": "h1", "id": "ch1", "tocItem": true, "outlineExpanded": true, "pageBreak": "before" },
+    { "text": "Section 1.1", "style": "h2", "outline": true, "outlineParentId": "ch1", "id": "s11" },
+    "Body text of section 1.1.",
+    { "text": "Deep 1.1.1", "outline": true, "outlineParentId": "s11", "outlineText": "Custom title 1.1.1" },
+    { "text": "Section 1.2", "style": "h2", "outline": true, "outlineParentId": "ch1" },
+    { "text": "Chapter two", "style": "h1", "id": "ch2", "tocItem": true, "pageBreak": "before" },
+    { "text": ["Inline ", { "text": "marked item", "outline": true, "outlineParentId": "ch2", "id": "inl" }, " in a paragraph."] },
+    { "text": "Child of a later node goes to the root", "outline": true, "outlineParentId": "later" },
+    { "text": "Later", "outline": true, "id": "later" },
+    { "stack": ["Stack with outline does nothing"], "outline": true }
+  ]
+}

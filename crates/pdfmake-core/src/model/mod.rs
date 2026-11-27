@@ -905,6 +905,20 @@ pub struct ContentObject {
     pub toc_margin: Option<PageMarginsSpec>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub toc_number_style: Option<StyleRef>,
+
+    // Outlines (bookmarks)
+    /// Text: adds the node's first line to the PDF outline.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub outline: Option<bool>,
+    /// Title of the outline entry (default: the node's text).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub outline_text: Option<String>,
+    /// Shows the entry's children when the document opens.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub outline_expanded: Option<bool>,
+    /// `id` of the outline entry this one is nested in (an entry laid out before it).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub outline_parent_id: Option<String>,
     /// Text: the page number of the text node with this id (a link to it).
     #[cfg_attr(feature = "serde", serde(default))]
     pub page_reference: Option<String>,
@@ -1345,7 +1359,7 @@ pub struct Toc {
     pub sort_by: Option<String>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub sort_locale: Option<String>,
-    /// pdfmake also adds the entries to the PDF outline (not rendered yet).
+    /// Also adds the entries to the PDF outline.
     #[cfg_attr(feature = "serde", serde(default))]
     pub outlines: Option<bool>,
     /// Without entries, leave out the title too.

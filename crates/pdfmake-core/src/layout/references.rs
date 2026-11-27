@@ -28,6 +28,9 @@ pub(crate) fn prepare(
 
     // 1. Ids for `tocItem` nodes and the entries of each table of contents, in document order.
     let mut refs = Refs::default();
+    for node in doc_nodes(&doc) {
+        refs.find_outline_tocs(node);
+    }
     for node in doc_nodes_mut(&mut doc) {
         refs.assign_ids(node);
     }
@@ -47,6 +50,8 @@ pub(crate) fn prepare(
 struct Refs {
     /// Entries (item node ids) per table of contents id.
     tocs: HashMap<String, Vec<String>>,
+    /// Tables of contents with `outlines`: their entries are also outline entries.
+    outline_tocs: HashSet<String>,
     /// Item node id -> its entry properties, filled when located.
     entries: HashMap<String, Entry>,
     /// Id of a text node -> the destination of its outermost text node.
@@ -64,6 +69,20 @@ struct Entry {
 }
 
 impl Refs {
+    fn find_outline_tocs(&mut self, node: &ContentNode) {
+        match node {
+            ContentNode::Object(obj) => {
+                if let Some(toc) = obj.toc.as_deref().filter(|t| t.outlines == Some(true)) {
+                    let id = toc.id.as_deref().unwrap_or(DEFAULT_TOC_ID);
+                    self.outline_tocs.insert(id.to_string());
+                }
+                children(obj).for_each(|n| self.find_outline_tocs(n));
+            }
+            ContentNode::Array(items) => items.iter().for_each(|n| self.find_outline_tocs(n)),
+            _ => {}
+        }
+    }
+
     fn assign_ids(&mut self, node: &mut ContentNode) {
         let ContentNode::Object(obj) = node else {
             if let ContentNode::Array(items) = node {
@@ -73,6 +92,13 @@ impl Refs {
         };
         if is_text(obj) {
             if let Some(item) = obj.toc_item.take() {
+                if item
+                    .ids()
+                    .iter()
+                    .any(|toc| self.outline_tocs.contains(*toc))
+                {
+                    obj.outline.get_or_insert(true);
+                }
                 for toc in item.ids() {
                     let entries = self.tocs.entry(toc.to_string()).or_default();
                     let id = obj

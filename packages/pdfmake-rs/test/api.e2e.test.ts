@@ -88,6 +88,29 @@ describe.skipIf(!built)("api extras", async () => {
     expect(() => escaped?.renderSync(twoPages)).toThrow(/disposed/);
   });
 
+  it("aligns table columns with the columnAlignments extension", () => {
+    const table = (columnAlignments: unknown, body: unknown[][]) => ({
+      content: [{ table: { headerRows: 1, widths: ["*", 60], ...(columnAlignments ? { columnAlignments } : {}), body } }],
+    });
+    const withColumns = table(
+      [null, "right"],
+      [
+        [{ text: "Item", bold: true }, { text: "Qty", bold: true }],
+        ["a", "1"],
+        ["b", { text: "22", alignment: "center" }],
+      ],
+    );
+    const perCell = table(undefined, [
+      [{ text: "Item", bold: true }, { text: "Qty", bold: true, alignment: "right" }],
+      ["a", { text: "1", alignment: "right" }],
+      ["b", { text: "22", alignment: "center" }],
+    ]);
+    // A known property: strict mode accepts it.
+    const bytes = sync.renderSync(withColumns as never, { strict: true });
+    expect(bytes.equals(sync.renderSync(perCell as never))).toBe(true);
+    expect(bytes.equals(sync.renderSync(table(undefined, withColumns.content[0].table.body) as never))).toBe(false);
+  });
+
   it("uses the first registered family when Roboto is not registered", () => {
     const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
       const pdfMake = sync.createPdfMake();

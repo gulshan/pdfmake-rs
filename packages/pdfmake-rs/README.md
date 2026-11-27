@@ -139,8 +139,9 @@ several shapes (such as a `header` object) are not checked.
 
 - Extra API: `initWasm`, `initWasmSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,
   `getPageCount()`/`pageCount`, the `signal` option, font sources as bytes
-  (`{ Roboto: { normal: uint8Array } }`), async URL access policies, and the
-  `unbreakableOverflow` document setting.
+  (`{ Roboto: { normal: uint8Array } }`), async URL access policies, the
+  `unbreakableOverflow` document setting, and `table.columnAlignments` (the alignment of
+  each column's cells, e.g. `[null, "right", "right"]`; a cell's own alignment or style wins).
 - `registerUrlProtocol`, `unregisterUrlProtocol` and `setUrlResourceConcurrency` (default 5)
   follow pdfmake's unreleased API after 0.3.15. Handlers get
   `(url, headers, validateUrlAccessPolicy, signal)` and return `{ buffer, url }` (the final

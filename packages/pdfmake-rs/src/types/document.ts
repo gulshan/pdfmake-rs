@@ -271,6 +271,12 @@ export interface Table {
   headerRows?: number;
   dontBreakRows?: boolean;
   keepWithHeaderRows?: number;
+  /**
+   * pdfmake-rs extension: the alignment of each column's cells (header rows included). A
+   * cell's own `alignment` or style wins; `null` or a missing entry keeps the inherited
+   * alignment. pdfmake ignores this property.
+   */
+  columnAlignments?: Array<Alignment | null>;
 }
 
 export interface Dash {

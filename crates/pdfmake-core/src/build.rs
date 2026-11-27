@@ -63,7 +63,9 @@ pub struct Node(pub Box<ContentObject>);
 
 /// A table under construction. Converts into [`ContentNode`].
 #[derive(Debug, Clone)]
-pub struct Table(Node);
+pub struct Table {
+    node: Node,
+}
 
 fn collect<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Vec<ContentNode> {
     items.into_iter().map(Into::into).collect()
@@ -117,14 +119,16 @@ pub fn canvas(vectors: impl IntoIterator<Item = CanvasVector>) -> Node {
 
 /// A table with these column widths; add rows with [`Table::row`].
 pub fn table<D: Into<Dimension>>(widths: impl IntoIterator<Item = D>) -> Table {
-    Table(node(|o| {
-        o.table = Some(TableDefinition {
-            widths: Some(TableWidths::PerColumn(
-                widths.into_iter().map(Into::into).collect(),
-            )),
-            ..Default::default()
-        })
-    }))
+    Table {
+        node: node(|o| {
+            o.table = Some(TableDefinition {
+                widths: Some(TableWidths::PerColumn(
+                    widths.into_iter().map(Into::into).collect(),
+                )),
+                ..Default::default()
+            })
+        }),
+    }
 }
 
 /// Empty text with a page break after it.
@@ -140,7 +144,7 @@ impl From<Node> for ContentNode {
 
 impl From<Table> for ContentNode {
     fn from(t: Table) -> Self {
-        t.0.into()
+        t.node.into()
     }
 }
 
@@ -321,7 +325,7 @@ impl Styled for Node {
 
 impl Styled for Table {
     fn object_mut(&mut self) -> &mut ContentObject {
-        &mut self.0 .0
+        &mut self.node.0
     }
 }
 
@@ -395,7 +399,25 @@ impl Node {
 
 impl Table {
     fn def(&mut self) -> &mut TableDefinition {
-        self.0 .0.table.get_or_insert_with(Default::default)
+        self.node.0.table.get_or_insert_with(Default::default)
+    }
+
+    /// Alignment of every cell in each column (header rows included), like Typst's
+    /// per-column `align` (`columnAlignments` in JSON). A cell's own `alignment` or style
+    /// wins. Columns past the list keep the inherited alignment.
+    pub fn column_alignments(self, alignments: impl IntoIterator<Item = Alignment>) -> Self {
+        self.edit(|t| t.column_alignments = Some(alignments.into_iter().map(Some).collect()))
+    }
+
+    /// Alignment of every cell in column `col` (0-based); see [`Self::column_alignments`].
+    pub fn align_column(self, col: usize, alignment: Alignment) -> Self {
+        self.edit(|t| {
+            let cols = t.column_alignments.get_or_insert_with(Vec::new);
+            if cols.len() <= col {
+                cols.resize(col + 1, None);
+            }
+            cols[col] = Some(alignment);
+        })
     }
 
     fn edit(mut self, f: impl FnOnce(&mut TableDefinition)) -> Self {

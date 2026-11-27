@@ -247,3 +247,71 @@ fn closures_are_not_serialized() {
     let back: DocumentDefinition = serde_json::from_str(&json).unwrap();
     assert_eq!(layout_debug(&back), layout_debug(&doc));
 }
+
+#[test]
+fn column_alignments_apply_to_cells_without_their_own() {
+    let json: DocumentDefinition = serde_json::from_str(
+        r#"{ "content": [{ "table": {
+            "headerRows": 1,
+            "widths": ["*", 80, 80],
+            "body": [
+                [{ "text": "Item", "bold": true }, { "text": "Qty", "bold": true, "alignment": "right" }, { "text": "Note", "bold": true, "alignment": "left" }],
+                ["a", { "text": "1", "alignment": "right" }, { "text": "x", "alignment": "center" }],
+                ["b", { "text": 22, "alignment": "right" }, { "stack": ["y", "z"], "alignment": "center" }]
+            ]
+        } }] }"#,
+    )
+    .unwrap();
+    let built = DocumentDefinition::new().content([table([
+        Dimension::Star,
+        Dimension::Fixed(80.0),
+        Dimension::Fixed(80.0),
+    ])
+    // The header's own `left` wins over the column's `center`.
+    .header_row(nodes![
+        text("Item").bold(),
+        text("Qty").bold(),
+        text("Note").bold().left()
+    ])
+    .row(nodes!["a", "1", "x"])
+    .row(nodes!["b", 22, nodes!["y", "z"]])
+    .column_alignments([Alignment::Left, Alignment::Right, Alignment::Center])]);
+    assert_eq!(layout_debug(&built), layout_debug(&json));
+}
+
+#[test]
+fn column_alignments_in_json_sit_below_cell_styles() {
+    // Cell alignment from a named style wins over the column; spans start in their column.
+    let with_columns: DocumentDefinition = serde_json::from_str(
+        r#"{
+            "styles": { "c": { "alignment": "center" } },
+            "content": [{ "table": {
+                "widths": [100, 100],
+                "columnAlignments": ["right", null],
+                "body": [
+                    ["r", "default"],
+                    [{ "text": "styled", "style": "c" }, { "text": "own", "alignment": "right" }],
+                    [{ "text": "span", "colSpan": 2 }, {}]
+                ]
+            } }]
+        }"#,
+    )
+    .unwrap();
+    let per_cell: DocumentDefinition = serde_json::from_str(
+        r#"{
+            "styles": { "c": { "alignment": "center" } },
+            "content": [{ "table": {
+                "widths": [100, 100],
+                "body": [
+                    [{ "text": "r", "alignment": "right" }, "default"],
+                    [{ "text": "styled", "style": "c" }, { "text": "own", "alignment": "right" }],
+                    [{ "text": "span", "colSpan": 2, "alignment": "right" }, {}]
+                ]
+            } }]
+        }"#,
+    )
+    .unwrap();
+    assert_eq!(layout_debug(&with_columns), layout_debug(&per_cell));
+    let texts = page_texts(&with_columns);
+    assert!(texts[0].contains(&"styled".to_string()));
+}

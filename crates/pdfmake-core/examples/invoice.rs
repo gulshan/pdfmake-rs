@@ -75,11 +75,14 @@ fn invoice(items: &[Item]) -> DocumentDefinition {
                 nodes![
                     &it.sku,
                     &it.description,
-                    text(it.qty.to_string()).right(),
-                    text(money(it.unit_price)).right(),
-                    text(money(it.qty as f64 * it.unit_price)).right(),
+                    it.qty.to_string(),
+                    money(it.unit_price),
+                    money(it.qty as f64 * it.unit_price),
                 ]
             }))
+            .align_column(2, Alignment::Right)
+            .align_column(3, Alignment::Right)
+            .align_column(4, Alignment::Right)
             .layout(TableLayoutSpec::light_horizontal_lines())
             .margin_top(12.0),
             table([Dimension::Star, Dimension::Auto])

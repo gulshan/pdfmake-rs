@@ -365,6 +365,8 @@ pub(super) struct TableCtx<'a> {
     styler: TableStyler<'a>,
     node: TableNodeInfo,
     style: ResolvedStyle,
+    /// `style` with the column's `columnAlignments` entry, for columns that have one.
+    col_styles: Vec<Option<ResolvedStyle>>,
     header_rows: usize,
     /// Left edge of each vertical line (`cols + 1` entries).
     col_x: Vec<f32>,
@@ -599,11 +601,25 @@ impl<'a> LayoutEngine<'a> {
             0
         };
 
+        let col_styles = (0..cols)
+            .map(|c| {
+                let align = table
+                    .column_alignments
+                    .as_ref()?
+                    .get(c)
+                    .copied()
+                    .flatten()?;
+                let mut s = style.clone();
+                s.alignment = align;
+                Some(s)
+            })
+            .collect();
         let ctx = Rc::new(TableCtx {
             grid: prep.grid,
             styler,
             node,
             style: style.clone(),
+            col_styles,
             header_rows,
             col_x,
             vlw: prep.vlw,
@@ -722,7 +738,8 @@ impl<'a> LayoutEngine<'a> {
             let right = ctx.col_x[a.col + a.col_span] - ctx.pr[a.col + a.col_span - 1];
             self.area_left = left;
             self.area_width = (right - left).max(1.0);
-            let laid = self.layout_node(a.node, &ctx.style);
+            let cell_style = ctx.col_styles[a.col].as_ref().unwrap_or(&ctx.style);
+            let laid = self.layout_node(a.node, cell_style);
             if laid.is_err() {
                 self.reserved_bottom = saved_reserved;
                 self.row_break_offset = saved_offset;

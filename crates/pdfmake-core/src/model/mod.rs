@@ -795,6 +795,10 @@ pub struct TableDefinition {
     pub dont_break_rows: Option<bool>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub keep_with_header_rows: Option<usize>,
+    /// Extension (not in pdfmake): the alignment of each column's cells. A cell's own
+    /// `alignment` or style wins; `null` or a missing entry keeps the inherited alignment.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub column_alignments: Option<Vec<Option<Alignment>>>,
 }
 
 /// Table column widths: one spec per column, or a single spec applied to every column.

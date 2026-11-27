@@ -1753,7 +1753,7 @@ impl<'a> LayoutEngine<'a> {
                 ContentNode::Object(obj) if obj.width.is_some() => {
                     table::parse_dimension(obj.width.as_ref())
                 }
-                _ => table::ColSpec::Star,
+                _ => table::ColSpec::Fill,
             });
             let (mn, mx) = self.measure_min_max(col, style)?;
             mins.push(mn);
@@ -1806,7 +1806,7 @@ impl<'a> LayoutEngine<'a> {
                     let mut star = (0.0f32, 0.0f32, 0usize);
                     for (i, spec) in specs.iter().enumerate() {
                         match spec {
-                            table::ColSpec::Star => {
+                            table::ColSpec::Fill => {
                                 star = (star.0.max(mins[i]), star.1.max(maxs[i]), star.2 + 1)
                             }
                             table::ColSpec::Fixed(w) => out = (out.0 + w, out.1 + w),

@@ -73,7 +73,7 @@ fn builder_lays_out_like_the_same_json() {
                 .list_type(ListType::Circle)
                 .marker_color("blue"),
             ol(["x", "y"]).list_type(ListType::UpperRoman).start(3),
-            table([Dimension::Auto, Dimension::Star, Dimension::percent(30.0)])
+            table([Dimension::Auto, Dimension::Fill, Dimension::percent(30.0)])
                 .header_row(["A", "B", "C"].map(|h| text(h).bold()))
                 .row(nodes![
                     "1",
@@ -158,7 +158,7 @@ fn table_layout_closures() {
         .fill_color(LayoutColor::func(|row, _, _| {
             (row % 2 == 0).then_some(Color::hex(0xeeeeee))
         }));
-    let doc = DocumentDefinition::new().content([table([Dimension::Star])
+    let doc = DocumentDefinition::new().content([table([Dimension::Fill])
         .header_row(["head"])
         .rows([["a"], ["b"]])
         .heights_fn(|row, _| if row == 2 { 40.0 } else { 0.0 })
@@ -228,8 +228,8 @@ fn json_keywords_parse_into_typed_values() {
         [
             Dimension::Fixed(10.0),
             Dimension::Auto,
-            Dimension::Star,
-            Dimension::Star,
+            Dimension::Fill,
+            Dimension::Fill,
             Dimension::Percent(12.5)
         ]
     );
@@ -263,7 +263,7 @@ fn column_alignments_apply_to_cells_without_their_own() {
     )
     .unwrap();
     let built = DocumentDefinition::new().content([table([
-        Dimension::Star,
+        Dimension::Fill,
         Dimension::Fixed(80.0),
         Dimension::Fixed(80.0),
     ])

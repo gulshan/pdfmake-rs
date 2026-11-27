@@ -285,14 +285,14 @@ pub(super) enum ColSpec {
     Fixed(f32),
     Percent(f32),
     Auto,
-    Star,
+    Fill,
 }
 
 pub(super) fn parse_dimension(d: Option<&Dimension>) -> ColSpec {
     match d {
         Some(Dimension::Fixed(w)) => ColSpec::Fixed(*w),
         Some(Dimension::Auto) => ColSpec::Auto,
-        Some(Dimension::Star) => ColSpec::Star,
+        Some(Dimension::Fill) => ColSpec::Fill,
         Some(Dimension::Percent(p)) => ColSpec::Percent(*p),
         None => ColSpec::Auto,
     }
@@ -358,7 +358,7 @@ pub(super) fn compute_widths(
                 remaining -= w[i];
             }
             ColSpec::Auto => autos.push(i),
-            ColSpec::Star => stars.push(i),
+            ColSpec::Fill => stars.push(i),
         }
     }
 
@@ -1093,8 +1093,8 @@ mod tests {
         let specs = [
             ColSpec::Fixed(50.0),
             ColSpec::Auto,
-            ColSpec::Star,
-            ColSpec::Star,
+            ColSpec::Fill,
+            ColSpec::Fill,
         ];
         let w = compute_widths(
             &specs,
@@ -1131,7 +1131,7 @@ mod tests {
         let specs = [
             ColSpec::Percent(25.0),
             ColSpec::Percent(25.0),
-            ColSpec::Star,
+            ColSpec::Fill,
         ];
         let w = compute_widths(&specs, &[0.0; 3], &[0.0; 3], 472.0, Some(&base));
         // 25% of 500, minus 8 padding and 1.5 (first) / 1 (middle) of the borders.

@@ -1203,9 +1203,13 @@ pub enum LayoutLineStyle {
 /// pdfmake, any other string reads as `"*"`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Dimension {
+    /// A size in points.
     Fixed(f32),
+    /// `"auto"`: sized to the content.
     Auto,
-    Star,
+    /// `"*"`: an equal share of the space the other columns leave.
+    Fill,
+    /// `"35%"`: a percentage of the available space.
     Percent(f32),
 }
 
@@ -1217,7 +1221,7 @@ impl Dimension {
         } else if let Some(p) = k.strip_suffix('%') {
             Self::Percent(p.trim().parse().unwrap_or(0.0))
         } else {
-            Self::Star
+            Self::Fill
         }
     }
 }
@@ -1234,7 +1238,7 @@ impl Serialize for Dimension {
         match self {
             Self::Fixed(v) => s.serialize_f32(*v),
             Self::Auto => s.serialize_str("auto"),
-            Self::Star => s.serialize_str("*"),
+            Self::Fill => s.serialize_str("*"),
             Self::Percent(p) => s.serialize_str(&format!("{p}%")),
         }
     }

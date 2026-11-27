@@ -18,7 +18,7 @@
 //!     .content(nodes![
 //!         text("Invoice").font_size(18.0).bold(),
 //!         text(nodes!["Due ", text("2026-08-16").bold()]).color(Color::hex(0x646464)),
-//!         table([Dimension::Star, Dimension::Auto])
+//!         table([Dimension::Fill, Dimension::Auto])
 //!             .header_row(["Item", "Amount"].map(|h| text(h).bold()))
 //!             .row(nodes!["Consulting", text("120.00").right()])
 //!             .layout(TableLayoutSpec::light_horizontal_lines())

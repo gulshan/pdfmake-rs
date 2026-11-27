@@ -65,7 +65,7 @@ fn invoice(items: &[Item]) -> DocumentDefinition {
             party(&to),
             table([
                 Dimension::Auto,
-                Dimension::Star,
+                Dimension::Fill,
                 Dimension::Auto,
                 Dimension::Auto,
                 Dimension::Auto,
@@ -85,7 +85,7 @@ fn invoice(items: &[Item]) -> DocumentDefinition {
             .align_column(4, Alignment::Right)
             .layout(TableLayoutSpec::light_horizontal_lines())
             .margin_top(12.0),
-            table([Dimension::Star, Dimension::Auto])
+            table([Dimension::Fill, Dimension::Auto])
                 .row(nodes!["Subtotal", money(subtotal)])
                 .row(nodes![format!("Tax {}%", tax_rate * 100.0), money(tax)])
                 .row(nodes![

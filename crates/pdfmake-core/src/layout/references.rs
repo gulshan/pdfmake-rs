@@ -243,7 +243,7 @@ impl Refs {
                 table: Some(TableDefinition {
                     body,
                     widths: Some(TableWidths::PerColumn(vec![
-                        Dimension::Star,
+                        Dimension::Fill,
                         Dimension::Auto,
                     ])),
                     dont_break_rows: Some(true),

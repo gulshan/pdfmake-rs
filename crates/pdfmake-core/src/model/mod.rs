@@ -375,7 +375,7 @@ pub struct DocumentDefinition {
 }
 
 /// A JSON object kept in key order (embedded files are written in that order).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, PartialEq)]
 pub struct NamedList<T>(pub Vec<(String, T)>);
 
 impl<T> NamedList<T> {
@@ -971,6 +971,9 @@ pub struct ContentObject {
     pub decoration_color: Option<ColorSpec>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub decoration_thickness: Option<f32>,
+    /// OpenType features: `["smcp", "onum"]`, or `{ "liga": false }` to turn one off.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub font_features: Option<FontFeatures>,
 
     // Table cell properties
     /// Table cell: `top` (default), `middle` or `bottom` within its row.
@@ -1436,6 +1439,9 @@ pub struct Style {
     pub decoration_color: Option<ColorSpec>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub decoration_thickness: Option<f32>,
+    /// OpenType features: `["smcp", "onum"]`, or `{ "liga": false }` to turn one off.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub font_features: Option<FontFeatures>,
 }
 
 /// Link targets of a node or style (any of them may be set; each makes its own annotation).
@@ -1716,6 +1722,31 @@ impl PageMarginsSpec {
                 right: *right,
                 bottom: *bottom,
             },
+        }
+    }
+}
+
+/// OpenType features of a font (`fontFeatures`).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum FontFeatures {
+    /// Features to turn on: `["smcp", "onum"]` (`"-liga"` turns one off).
+    List(Vec<String>),
+    /// Features on (`true`) or off (`false`): `{ "liga": false }`.
+    Map(NamedList<bool>),
+}
+
+impl FontFeatures {
+    /// The features as `tag` (on) and `-tag` (off), in order.
+    pub fn settings(&self) -> Vec<String> {
+        match self {
+            Self::List(tags) => tags.clone(),
+            Self::Map(map) => map
+                .0
+                .iter()
+                .map(|(tag, on)| if *on { tag.clone() } else { format!("-{tag}") })
+                .collect(),
         }
     }
 }

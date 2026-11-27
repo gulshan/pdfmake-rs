@@ -5,7 +5,7 @@
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
  * The engine accepts but does not render yet: outlines (including `toc.outlines`), patterns,
- * `fontFeatures`, table cell overlays and `snakingColumns`.
+ * table cell overlays and `snakingColumns`.
  */
 
 // ---------------------------------------------------------------- basic values

@@ -15,7 +15,7 @@ use crate::callbacks::{
 };
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, ImageStore};
-use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
+use crate::layout::shaping::{shape_text_with_features, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
     Alignment, AttachmentRef, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration,
@@ -62,6 +62,8 @@ pub struct ResolvedStyle {
     pub leading_indent: f32,
     pub preserve_leading_spaces: bool,
     pub preserve_trailing_spaces: bool,
+    /// OpenType features as `tag` / `-tag` settings joined by commas (`""`: the defaults).
+    pub font_features: Rc<str>,
     /// Destination whose page number this text shows (a prepared `pageReference`; not
     /// inherited).
     pub page_ref: Option<Rc<str>>,
@@ -103,6 +105,9 @@ macro_rules! apply_text_extras {
         }
         if let Some(v) = src.decoration_thickness {
             $self.decoration_thickness = Some(v);
+        }
+        if let Some(ref v) = src.font_features {
+            $self.font_features = Rc::from(v.settings().join(","));
         }
     }};
 }
@@ -708,6 +713,7 @@ fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
         leading_indent: 0.0,
         preserve_leading_spaces: false,
         preserve_trailing_spaces: false,
+        font_features: Rc::from(""),
         page_ref: None,
     };
     if let Some(ref ds) = doc.default_style {
@@ -1222,7 +1228,7 @@ struct FontCache<'a> {
 type FontForStyle<'a> = (String, FontStyle, Rc<CachedFont<'a>>);
 
 /// `(font id, font size bits, character spacing bits)`: shaped runs are cached per key.
-type RunKey = (usize, u32, u32);
+type RunKey = (usize, u32, u32, Rc<str>);
 
 /// A `HashMap` with [`FxHasher`] for the hot layout caches (short keys looked up per word).
 type FxMap<K, V> = HashMap<K, V, std::hash::BuildHasherDefault<FxHasher>>;
@@ -2920,9 +2926,13 @@ impl<'a> LayoutEngine<'a> {
     ) -> Rc<shaping::ShapedRun> {
         let shape = || {
             Rc::new(match &font.face {
-                FontFace::TrueType(face) => {
-                    shape_text_with_face(text, Some(face), style.font_size, style.character_spacing)
-                }
+                FontFace::TrueType(face) => shape_text_with_features(
+                    text,
+                    Some(face),
+                    style.font_size,
+                    style.character_spacing,
+                    &style.font_features,
+                ),
                 FontFace::Standard(standard) => shaping::shape_text_standard(
                     text,
                     standard,
@@ -2938,6 +2948,7 @@ impl<'a> LayoutEngine<'a> {
             font.id,
             style.font_size.to_bits(),
             style.character_spacing.to_bits(),
+            style.font_features.clone(),
         );
         if let Some(run) = self
             .font_cache

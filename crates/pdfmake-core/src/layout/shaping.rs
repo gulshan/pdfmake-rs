@@ -1,7 +1,7 @@
 use std::cell::RefCell;
 
 use rustybuzz::{
-    Direction, Face as BuzzFace, GlyphBuffer, Language, Script, ShapePlan, UnicodeBuffer,
+    Direction, Face as BuzzFace, Feature, GlyphBuffer, Language, Script, ShapePlan, UnicodeBuffer,
 };
 use unicode_bidi::BidiInfo;
 use unicode_linebreak::{linebreaks, BreakOpportunity};
@@ -100,8 +100,18 @@ pub struct ShapingFace<'a> {
     plans: RefCell<Vec<CachedPlan>>,
 }
 
-/// A shape plan with the segment properties it was built for.
-type CachedPlan = (Direction, Script, Option<Language>, ShapePlan);
+/// A shape plan with the segment properties and OpenType features it was built for.
+type CachedPlan = (Direction, Script, Option<Language>, Box<str>, ShapePlan);
+
+/// Parses `fontFeatures` settings (`"smcp"` turns a feature on, `"-liga"` off); invalid
+/// ones are ignored.
+fn parse_features(features: &str) -> Vec<Feature> {
+    features
+        .split(',')
+        .filter(|f| !f.is_empty())
+        .filter_map(|f| f.parse::<Feature>().ok())
+        .collect()
+}
 
 impl<'a> ShapingFace<'a> {
     /// Parses font bytes for shaping.
@@ -119,24 +129,25 @@ impl<'a> ShapingFace<'a> {
     }
 
     /// Shapes a buffer whose segment properties have been guessed, with a cached plan.
-    fn shape(&self, buf: UnicodeBuffer) -> GlyphBuffer {
+    fn shape(&self, buf: UnicodeBuffer, features: &str) -> GlyphBuffer {
         let (dir, script, lang) = (buf.direction(), buf.script(), buf.language());
         let find = |plans: &Vec<CachedPlan>| {
-            plans
-                .iter()
-                .position(|(d, s, l, _)| *d == dir && *s == script && *l == lang)
+            plans.iter().position(|(d, s, l, f, _)| {
+                *d == dir && *s == script && *l == lang && &**f == features
+            })
         };
         let found = find(&self.plans.borrow());
         let idx = match found {
             Some(i) => i,
             None => {
-                let plan = ShapePlan::new(&self.face, dir, Some(script), lang.as_ref(), &[]);
+                let feats = parse_features(features);
+                let plan = ShapePlan::new(&self.face, dir, Some(script), lang.as_ref(), &feats);
                 let mut plans = self.plans.borrow_mut();
-                plans.push((dir, script, lang, plan));
+                plans.push((dir, script, lang, features.into(), plan));
                 plans.len() - 1
             }
         };
-        rustybuzz::shape_with_plan(&self.face, &self.plans.borrow()[idx].3, buf)
+        rustybuzz::shape_with_plan(&self.face, &self.plans.borrow()[idx].4, buf)
     }
 }
 
@@ -146,6 +157,18 @@ pub fn shape_text_with_face(
     face: Option<&ShapingFace<'_>>,
     font_size: f32,
     character_spacing: f32,
+) -> ShapedRun {
+    shape_text_with_features(text, face, font_size, character_spacing, "")
+}
+
+/// [`shape_text_with_face`] with OpenType features: comma-separated `tag` (on) and `-tag`
+/// (off) settings, as in `"smcp,-liga"` (ignored by the standard fonts).
+pub fn shape_text_with_features(
+    text: &str,
+    face: Option<&ShapingFace<'_>>,
+    font_size: f32,
+    character_spacing: f32,
+    features: &str,
 ) -> ShapedRun {
     if text.is_empty() {
         return ShapedRun {
@@ -173,8 +196,11 @@ pub fn shape_text_with_face(
     let upem = face.units_per_em().max(1) as f32;
     let scale = font_size / upem;
 
-    let mut glyphs = Vec::new();
-    let mut total_width = 0.0f32;
+    let mut out = ShapedRun {
+        glyphs: Vec::new(),
+        width: 0.0,
+        is_rtl: has_rtl,
+    };
 
     if let (true, Some(bidi)) = (has_rtl, bidi.as_ref()) {
         // Reorder visual runs per paragraph using unicode-bidi
@@ -193,8 +219,8 @@ pub fn shape_text_with_face(
                     Some(dir),
                     scale,
                     character_spacing,
-                    &mut glyphs,
-                    &mut total_width,
+                    features,
+                    &mut out,
                 );
             }
         }
@@ -205,16 +231,13 @@ pub fn shape_text_with_face(
             None,
             scale,
             character_spacing,
-            &mut glyphs,
-            &mut total_width,
+            features,
+            &mut out,
         );
     }
 
-    ShapedRun {
-        glyphs,
-        width: total_width.max(0.0),
-        is_rtl: has_rtl,
-    }
+    out.width = out.width.max(0.0);
+    out
 }
 
 /// Measures `text` in a standard 14 font like pdfkit: each encodable character advances by
@@ -263,8 +286,8 @@ fn shape_segment(
     direction: Option<Direction>,
     scale: f32,
     character_spacing: f32,
-    out_glyphs: &mut Vec<ShapedGlyph>,
-    total_width: &mut f32,
+    features: &str,
+    out: &mut ShapedRun,
 ) {
     let mut buf = UnicodeBuffer::new();
     buf.push_str(text);
@@ -272,7 +295,7 @@ fn shape_segment(
         buf.set_direction(d);
     }
     buf.guess_segment_properties();
-    let output = face.shape(buf);
+    let output = face.shape(buf, features);
     let infos = output.glyph_infos();
     let positions = output.glyph_positions();
 
@@ -299,7 +322,7 @@ fn shape_segment(
         };
         prev_cluster = c;
         let x_adv = pos.x_advance as f32 * scale + character_spacing;
-        out_glyphs.push(ShapedGlyph {
+        out.glyphs.push(ShapedGlyph {
             gid: info.glyph_id as u16,
             x_advance: x_adv,
             x_offset: pos.x_offset as f32 * scale,
@@ -307,7 +330,7 @@ fn shape_segment(
             ch,
             cluster_text,
         });
-        *total_width += x_adv;
+        out.width += x_adv;
     }
 }
 /// Slack for comparing a sum of segment widths with a width measured in one piece (such as an

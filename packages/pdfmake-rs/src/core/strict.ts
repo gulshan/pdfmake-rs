@@ -11,9 +11,6 @@ const PDFMAKE_PROPERTIES = new Set([
   "outlineText",
   "outlineExpanded",
   "outlineParentId",
-  // other elements
-  // text and styles
-  "fontFeatures",
   // tables and columns
   "overlayPattern",
   "overlayOpacity",

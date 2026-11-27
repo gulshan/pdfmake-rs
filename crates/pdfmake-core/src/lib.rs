@@ -28,10 +28,10 @@ pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
     Alignment, AttachmentRef, CallbackId, CallbackRef, CanvasKind, Color, ColorSpec, ContentInput,
     ContentNode, ContentObject, Decoration, DecorationStyle, Dimension, DocumentDefinition,
-    DocumentInfo, DynamicContent, FileSpec, Fit, Func, ImageCover, ImageSource, InheritKeyword,
-    Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin,
-    LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore, PageMargins,
-    PageOrientation, PageSize, PdfPermissions, Position, Style, StyleNames, StyleRef,
+    DocumentInfo, DynamicContent, FileSpec, Fit, FontFeatures, Func, ImageCover, ImageSource,
+    InheritKeyword, Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber,
+    LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore,
+    PageMargins, PageOrientation, PageSize, PdfPermissions, Position, Style, StyleNames, StyleRef,
     TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem,
     UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
 };

@@ -412,6 +412,11 @@ pub trait Styled: Sized {
     fn decoration_thickness(self, thickness: f32) -> Self {
         self.with(|o| o.decoration_thickness = Some(thickness))
     }
+    /// OpenType features to turn on, such as `["smcp", "onum"]` (`"-liga"` turns one off).
+    fn font_features<S: Into<String>>(self, features: impl IntoIterator<Item = S>) -> Self {
+        let list = features.into_iter().map(Into::into).collect();
+        self.with(|o| o.font_features = Some(crate::model::FontFeatures::List(list)))
+    }
 
     /// `margin`: one value, `[horizontal, vertical]` or `[left, top, right, bottom]`.
     fn margin(self, margin: impl Into<PageMarginsSpec>) -> Self {
@@ -1320,6 +1325,12 @@ impl Style {
     }
     pub fn decoration_thickness(mut self, v: f32) -> Self {
         self.decoration_thickness = Some(v);
+        self
+    }
+    /// OpenType features to turn on, such as `["smcp", "onum"]` (`"-liga"` turns one off).
+    pub fn font_features<S: Into<String>>(mut self, features: impl IntoIterator<Item = S>) -> Self {
+        let list = features.into_iter().map(Into::into).collect();
+        self.font_features = Some(crate::model::FontFeatures::List(list));
         self
     }
     /// Named styles this one is based on (its own properties win, then later names).

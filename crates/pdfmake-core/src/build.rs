@@ -37,7 +37,8 @@ pub use crate::model::{
     InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin, LineStyle,
     ListSeparator, ListType, PageBreak, PageBreakBefore, PageMarginsSpec, PageOrientation,
     PageSize, PageSizeSpec, PdfPermissions, Style, StyleRef, TableDefinition, TableHeights,
-    TableLayoutSpec, TableWidths, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
+    TableLayoutSpec, TableWidths, Toc, TocItem, VerticalAlignment, Watermark, WatermarkSpec,
+    WordBreak,
 };
 pub use crate::{nodes, row};
 
@@ -137,6 +138,78 @@ pub fn page_break() -> Node {
     text("").page_break_after()
 }
 
+/// A table of contents of the text nodes marked with [`Styled::toc_item`].
+pub fn toc(toc: Toc) -> Node {
+    node(|o| o.toc = Some(Box::new(toc)))
+}
+
+/// The page number of the text node with this [`id`](Styled::id), linking to it.
+pub fn page_reference(id: impl Into<String>) -> Node {
+    node(|o| o.page_reference = Some(id.into()))
+}
+
+/// The text of the text node with this [`id`](Styled::id), linking to it.
+pub fn text_reference(id: impl Into<String>) -> Node {
+    node(|o| o.text_reference = Some(id.into()))
+}
+
+/// Table of contents builder: `Toc::new().title(text("Contents").bold())`.
+impl Toc {
+    pub fn new() -> Self {
+        Self::default()
+    }
+    /// Lists the items marked with [`Styled::toc_item_in`] this id.
+    pub fn id(mut self, id: impl Into<String>) -> Self {
+        self.id = Some(id.into());
+        self
+    }
+    pub fn title(mut self, title: impl Into<ContentNode>) -> Self {
+        self.title = Some(Box::new(title.into()));
+        self
+    }
+    /// Style of the entries (and of their page numbers without [`Self::number_style`]).
+    pub fn text_style(mut self, style: impl Into<StyleRef>) -> Self {
+        self.text_style = Some(style.into());
+        self
+    }
+    pub fn number_style(mut self, style: impl Into<StyleRef>) -> Self {
+        self.number_style = Some(style.into());
+        self
+    }
+    pub fn text_margin(mut self, margin: impl Into<PageMarginsSpec>) -> Self {
+        self.text_margin = Some(margin.into());
+        self
+    }
+    /// Sorts the entries by their text instead of document order.
+    pub fn sort_by_title(mut self) -> Self {
+        self.sort_by = Some("title".into());
+        self
+    }
+    /// Without entries, leaves out the title too.
+    pub fn hide_empty(mut self) -> Self {
+        self.hide_empty = Some(true);
+        self
+    }
+}
+
+impl From<&str> for StyleRef {
+    fn from(name: &str) -> Self {
+        Self::Single(name.to_string())
+    }
+}
+
+impl From<String> for StyleRef {
+    fn from(name: String) -> Self {
+        Self::Single(name)
+    }
+}
+
+impl From<Style> for StyleRef {
+    fn from(style: Style) -> Self {
+        Self::Inline(Box::new(style))
+    }
+}
+
 impl From<Node> for ContentNode {
     fn from(n: Node) -> Self {
         ContentNode::Object(n.0)
@@ -165,11 +238,11 @@ pub trait Styled: Sized {
             let name = name.into();
             o.style = Some(match o.style.take() {
                 None => StyleRef::Single(name),
-                Some(StyleRef::Single(first)) => StyleRef::Multiple(vec![first, name]),
-                Some(StyleRef::Multiple(mut names)) => {
-                    names.push(name);
-                    StyleRef::Multiple(names)
+                Some(StyleRef::Multiple(mut styles)) => {
+                    styles.push(StyleRef::Single(name));
+                    StyleRef::Multiple(styles)
                 }
+                Some(other) => StyleRef::Multiple(vec![other, StyleRef::Single(name)]),
             })
         })
     }
@@ -346,6 +419,35 @@ pub trait Styled: Sized {
     fn border_color(self, colors: [Option<ColorSpec>; 4]) -> Self {
         self.with(|o| o.border_color = Some(colors))
     }
+    /// Lists this text node in the default table of contents.
+    fn toc_item(self) -> Self {
+        self.with(|o| o.toc_item = Some(TocItem::Flag(true)))
+    }
+    /// Lists this text node in the table of contents with this id (call again for more).
+    fn toc_item_in(self, toc: impl Into<String>) -> Self {
+        self.with(|o| {
+            let toc = TocItem::Id(toc.into());
+            o.toc_item = Some(match o.toc_item.take() {
+                None | Some(TocItem::Flag(false)) => toc,
+                Some(TocItem::List(mut items)) => {
+                    items.push(toc);
+                    TocItem::List(items)
+                }
+                Some(first) => TocItem::List(vec![first, toc]),
+            })
+        })
+    }
+    /// Style of this node's table of contents entry.
+    fn toc_style(self, style: impl Into<StyleRef>) -> Self {
+        self.with(|o| o.toc_style = Some(style.into()))
+    }
+    fn toc_number_style(self, style: impl Into<StyleRef>) -> Self {
+        self.with(|o| o.toc_number_style = Some(style.into()))
+    }
+    fn toc_margin(self, margin: impl Into<PageMarginsSpec>) -> Self {
+        self.with(|o| o.toc_margin = Some(margin.into()))
+    }
+
     /// Cell content position within its row (content that stays on one page).
     fn vertical_alignment(self, alignment: VerticalAlignment) -> Self {
         self.with(|o| o.vertical_alignment = Some(alignment))

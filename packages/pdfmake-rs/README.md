@@ -160,6 +160,8 @@ several shapes (such as a `header` object) are not checked.
   its color, and an aligned canvas with margins is aligned by its own width, as pdfmake after
   0.3.15 (0.3.15 also subtracts the margins). Like pdfmake, `path` elements use page
   coordinates and a canvas taller than a page is an error.
+- `pageReference` and `textReference` also work in a static `header`, `footer` or
+  `background` (pdfmake 0.3.15 reports "Page reference id not found" there).
 - Some document features are accepted but not rendered yet; see the header of
   `src/types/document.ts`.
 

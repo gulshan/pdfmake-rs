@@ -1,4 +1,5 @@
 pub mod canvas;
+mod references;
 pub mod shaping;
 mod table;
 
@@ -61,6 +62,9 @@ pub struct ResolvedStyle {
     pub leading_indent: f32,
     pub preserve_leading_spaces: bool,
     pub preserve_trailing_spaces: bool,
+    /// Destination whose page number this text shows (a prepared `pageReference`; not
+    /// inherited).
+    pub page_ref: Option<Rc<str>>,
 }
 
 /// Style properties shared by `Style` and `ContentObject` beyond the basic ones.
@@ -187,22 +191,25 @@ impl ResolvedStyle {
         shift
     }
 
-    fn apply_object(&mut self, obj: &ContentObject, named_styles: Option<&HashMap<String, Style>>) {
-        if let (Some(style_ref), Some(styles)) = (&obj.style, named_styles) {
-            match style_ref {
-                StyleRef::Single(name) => {
-                    if let Some(s) = styles.get(name) {
-                        self.apply_style(s);
-                    }
-                }
-                StyleRef::Multiple(names) => {
-                    for name in names {
-                        if let Some(s) = styles.get(name) {
-                            self.apply_style(s);
-                        }
-                    }
+    fn apply_style_ref(&mut self, style: &StyleRef, named: Option<&HashMap<String, Style>>) {
+        match style {
+            StyleRef::Single(name) => {
+                if let Some(s) = named.and_then(|styles| styles.get(name)) {
+                    self.apply_style(s);
                 }
             }
+            StyleRef::Multiple(styles) => {
+                for s in styles {
+                    self.apply_style_ref(s, named);
+                }
+            }
+            StyleRef::Inline(s) => self.apply_style(s),
+        }
+    }
+
+    fn apply_object(&mut self, obj: &ContentObject, named_styles: Option<&HashMap<String, Style>>) {
+        if let Some(ref style) = obj.style {
+            self.apply_style_ref(style, named_styles);
         }
         if let Some(ref font) = obj.font {
             self.font = font.clone();
@@ -247,6 +254,7 @@ impl ResolvedStyle {
             self.links = Some(links);
         }
         apply_text_extras!(self, obj);
+        self.page_ref = obj.page_reference.as_deref().map(Rc::from);
     }
 }
 
@@ -276,6 +284,16 @@ pub struct PositionedSpan {
     pub opacity: f32,
     /// `sup` / `sub` offset of the glyphs from `y_baseline` (down is positive).
     pub baseline_shift: f32,
+    /// A page number placeholder, replaced after layout.
+    pub page_ref: Option<Box<PageRef>>,
+}
+
+/// The destination whose page number replaces a span's placeholder text, and the style the
+/// number is shaped and aligned with.
+#[derive(Debug, Clone)]
+pub struct PageRef {
+    pub target: Rc<str>,
+    pub style: ResolvedStyle,
 }
 
 /// A stroked line segment (top-down coordinates in PDF points).
@@ -552,6 +570,8 @@ pub fn layout_document_with<'a>(
     vfs: &'a VirtualFileSystem,
     opts: &LayoutOptions<'a>,
 ) -> Result<LayoutResult, PdfMakeError> {
+    let prepared = references::prepare(doc)?;
+    let doc: &DocumentDefinition = &prepared;
     let base = base_style(doc, fonts);
     let mut forced: HashSet<usize> = HashSet::new();
     let mut pass = 0usize;
@@ -592,9 +612,21 @@ pub fn layout_document_with<'a>(
         }
 
         let mut pages = pages;
+        // pdfmake: a reference shows the page of the referenced node's first line.
+        let mut first_page: HashMap<&str, usize> = HashMap::new();
+        for (i, page) in pages.iter().enumerate() {
+            for d in page.destinations() {
+                first_page.entry(d.name.as_str()).or_insert(i + 1);
+            }
+        }
+        let first_page: HashMap<String, usize> = first_page
+            .into_iter()
+            .map(|(name, page)| (name.to_string(), page))
+            .collect();
         add_dynamic_content(
             doc, fonts, vfs, *opts, &base, &images, &sections, &mut pages,
         )?;
+        resolve_page_refs(&mut pages, &first_page, fonts, vfs, *opts)?;
         let images = std::mem::take(&mut images.borrow_mut().images);
         return Ok(LayoutResult {
             pages,
@@ -630,6 +662,7 @@ fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
         leading_indent: 0.0,
         preserve_leading_spaces: false,
         preserve_trailing_spaces: false,
+        page_ref: None,
     };
     if let Some(ref ds) = doc.default_style {
         base.apply_style(ds);
@@ -851,6 +884,71 @@ enum DynamicKind {
     Header,
     Footer,
     Background,
+}
+
+/// Replaces page number placeholders with the page numbers, moved like pdfmake's
+/// `preparePageNodeRefLine`: right-aligned text keeps its right edge, centered text its
+/// center. A link on the placeholder shrinks to the number.
+fn resolve_page_refs<'a>(
+    pages: &mut [LaidOutPage],
+    first_page: &HashMap<String, usize>,
+    fonts: &'a FontRegistry,
+    vfs: &'a VirtualFileSystem,
+    opts: LayoutOptions<'a>,
+) -> Result<(), PdfMakeError> {
+    let has_refs = |p: &LaidOutPage| p.spans().any(|s| s.page_ref.is_some());
+    let Some(first) = pages.first() else {
+        return Ok(());
+    };
+    if !pages.iter().any(has_refs) {
+        return Ok(());
+    }
+    let engine = LayoutEngine::new(
+        fonts,
+        vfs,
+        None,
+        UnbreakableOverflowPolicy::AllowBreak,
+        opts,
+        first.size,
+        first.margins,
+    );
+    for page in pages.iter_mut() {
+        for i in 0..page.items.len() {
+            let PageItem::Text(span) = &mut page.items[i] else {
+                continue;
+            };
+            let Some(page_ref) = span.page_ref.take() else {
+                continue;
+            };
+            let number = first_page.get(&*page_ref.target).ok_or_else(|| {
+                PdfMakeError::InvalidDocument(format!(
+                    "Page reference id not found: {}",
+                    page_ref.target
+                ))
+            })?;
+            let text = number.to_string();
+            let font = engine.font_for(&page_ref.style)?;
+            let shaped = engine.shaped_run(&text, &page_ref.style, &font);
+            let (old_x, old_w) = (span.x, span.width);
+            let diff = old_w - shaped.width;
+            span.x += match page_ref.style.alignment {
+                Alignment::Right => diff,
+                Alignment::Center => diff / 2.0,
+                _ => 0.0,
+            };
+            span.width = shaped.width;
+            span.shaped = shaped.glyphs.clone();
+            span.text = text;
+            let (x, width) = (span.x, span.width);
+            if let Some(PageItem::Link(link)) = page.items.get_mut(i + 1) {
+                if (link.rect[0] - old_x).abs() < 0.01 {
+                    link.rect[0] = x;
+                    link.rect[2] = width;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -2008,6 +2106,7 @@ impl<'a> LayoutEngine<'a> {
                         decoration_thickness: None,
                         opacity: 1.0,
                         baseline_shift: 0.0,
+                        page_ref: None,
                     }));
                 }
             }
@@ -2381,6 +2480,12 @@ impl<'a> LayoutEngine<'a> {
                     decoration_thickness: style.decoration_thickness,
                     opacity: style.opacity,
                     baseline_shift: shift,
+                    page_ref: style.page_ref.as_ref().map(|target| {
+                        Box::new(PageRef {
+                            target: target.clone(),
+                            style: style.clone(),
+                        })
+                    }),
                 }));
                 let advance = (k..end).map(|i| words[i].width + gap(i)).sum::<f32>();
                 if let Some(ref targets) = style.links {
@@ -2481,6 +2586,7 @@ impl<'a> LayoutEngine<'a> {
                 decoration_thickness: None,
                 opacity: w.opacity.unwrap_or(0.6).clamp(0.0, 1.0),
                 baseline_shift: 0.0,
+                page_ref: None,
             },
             angle,
         })

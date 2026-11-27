@@ -30,8 +30,8 @@ pub use model::{
     DynamicContent, Func, ImageCover, ImageSource, InheritKeyword, Inheritable, InlineTableLayout,
     LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin, LineStyle, ListSeparator,
     ListType, PageBreak, PageBreakBefore, PageMargins, PageOrientation, PageSize, PdfPermissions,
-    Style, TableDefinition, TableHeights, TableLayoutSpec, TableWidths, UnbreakableOverflowPolicy,
-    VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
+    Style, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem,
+    UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
 };
 pub use standard_fonts::StandardFont;
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};

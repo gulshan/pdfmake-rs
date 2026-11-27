@@ -458,6 +458,13 @@ impl ContentInput {
             Self::List(nodes) => nodes.iter().collect(),
         }
     }
+
+    pub fn as_mut_slice(&mut self) -> Vec<&mut ContentNode> {
+        match self {
+            Self::Single(node) => vec![node.as_mut()],
+            Self::List(nodes) => nodes.iter_mut().collect(),
+        }
+    }
 }
 
 /// Either static content, a callback reference (JSON) or a Rust closure.
@@ -737,6 +744,27 @@ pub struct ContentObject {
         )
     )]
     pub watermark: Option<Option<WatermarkSpec>>,
+
+    // Tables of contents and references
+    /// A table of contents of the text nodes marked with `tocItem`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub toc: Option<Box<Toc>>,
+    /// Lists this text node in the table of contents (`true`), the one with this id, or several.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub toc_item: Option<TocItem>,
+    /// Style, margin and number style of this node's table of contents entry.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub toc_style: Option<StyleRef>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub toc_margin: Option<PageMarginsSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub toc_number_style: Option<StyleRef>,
+    /// Text: the page number of the text node with this id (a link to it).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub page_reference: Option<String>,
+    /// Text: the text of the text node with this id (a link to it).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text_reference: Option<String>,
 
     #[cfg_attr(feature = "serde", serde(default))]
     pub style: Option<StyleRef>,
@@ -1116,8 +1144,73 @@ impl<'de> Deserialize<'de> for Dimension {
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum StyleRef {
     Single(String),
-    Multiple(Vec<String>),
+    /// Several, applied in order (names and style objects).
+    Multiple(Vec<StyleRef>),
+    /// Style properties given directly (`style: { bold: true }`).
+    Inline(Box<Style>),
 }
+
+/// `toc`: a table of contents (a title and a borderless table of entries and page numbers).
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Toc {
+    /// Matches `tocItem` ids (default: `tocItem: true` items).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub id: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub title: Option<Box<ContentNode>>,
+    /// Style of the entry texts (and of the page numbers without `numberStyle`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text_style: Option<StyleRef>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub number_style: Option<StyleRef>,
+    /// Margin of each entry (default `[0, 0, 0, 0]`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text_margin: Option<PageMarginsSpec>,
+    /// `"title"` sorts the entries by their text (default: document order).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sort_by: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sort_locale: Option<String>,
+    /// pdfmake also adds the entries to the PDF outline (not rendered yet).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub outlines: Option<bool>,
+    /// Without entries, leave out the title too.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub hide_empty: Option<bool>,
+}
+
+/// `tocItem`: `true` (the default table of contents), a table of contents id, or several.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum TocItem {
+    Flag(bool),
+    Id(String),
+    List(Vec<TocItem>),
+}
+
+impl TocItem {
+    /// The table of contents ids (pdfmake: anything but a string is the default one).
+    pub fn ids(&self) -> Vec<&str> {
+        match self {
+            Self::Flag(false) => Vec::new(),
+            Self::List(items) => items
+                .iter()
+                .map(|i| match i {
+                    Self::Id(id) => id.as_str(),
+                    _ => DEFAULT_TOC_ID,
+                })
+                .collect(),
+            Self::Id(id) => vec![id.as_str()],
+            Self::Flag(true) => vec![DEFAULT_TOC_ID],
+        }
+    }
+}
+
+/// Id of the table of contents without an `id`.
+pub const DEFAULT_TOC_ID: &str = "_default_";
 
 /// Reusable style definition.
 #[derive(Debug, Clone, Default)]

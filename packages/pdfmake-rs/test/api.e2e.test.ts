@@ -153,6 +153,20 @@ describe.skipIf(!built)("api extras", async () => {
     expect(bytes.equals(sync.renderSync(unmarked as never))).toBe(false);
   });
 
+  it("renders tables of contents and page references", () => {
+    const doc = (target: string) => ({
+      content: [
+        { toc: { title: { text: "Contents", style: ["h", { italics: true }] }, numberStyle: { bold: true } } },
+        { text: ["Chapter one is on page ", { pageReference: target }] },
+        { text: "Chapter one", tocItem: true, id: "one", pageBreak: "before" },
+      ],
+      styles: { h: { fontSize: 18 } },
+    });
+    // Supported properties (including mixed style arrays): strict mode accepts them.
+    expect(sync.renderSync(doc("one") as never, { strict: true }).length).toBeGreaterThan(0);
+    expect(() => sync.renderSync(doc("missing") as never)).toThrow(/Page reference id not found: missing/);
+  });
+
   it("uses the first registered family when Roboto is not registered", () => {
     const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
       const pdfMake = sync.createPdfMake();

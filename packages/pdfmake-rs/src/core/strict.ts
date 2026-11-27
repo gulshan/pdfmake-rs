@@ -6,17 +6,10 @@ import { PdfMakeError, type UnknownProperty } from "./errors.js";
  * `types/document.ts`); any other ignored property is reported as unknown (often a typo).
  */
 const PDFMAKE_PROPERTIES = new Set([
-  // links, positioning, references, outlines and table of contents
+  // links, positioning and outlines
   "linkToFile",
   "absolutePosition",
   "relativePosition",
-  "pageReference",
-  "textReference",
-  "toc",
-  "tocItem",
-  "tocStyle",
-  "tocNumberStyle",
-  "tocMargin",
   "outline",
   "outlineText",
   "outlineExpanded",

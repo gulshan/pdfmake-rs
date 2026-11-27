@@ -167,6 +167,17 @@ describe.skipIf(!built)("api extras", async () => {
     expect(() => sync.renderSync(doc("missing") as never)).toThrow(/Page reference id not found: missing/);
   });
 
+  it("renders QR codes", () => {
+    const doc = (qr: object) => ({ content: [{ qr: "https://example.com", ...qr }] });
+    const plain = sync.renderSync(doc({}) as never, { strict: true });
+    const styled = sync.renderSync(
+      doc({ fit: 120, eccLevel: "H", foreground: "#1a237e", background: "#e8eaf6", padding: 2 }) as never,
+      { strict: true },
+    );
+    expect(styled.equals(plain)).toBe(false);
+    expect(() => sync.renderSync(doc({ mode: "numeric" }) as never)).toThrow(/QR code: invalid data format/);
+  });
+
   it("uses the first registered family when Roboto is not registered", () => {
     const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
       const pdfMake = sync.createPdfMake();

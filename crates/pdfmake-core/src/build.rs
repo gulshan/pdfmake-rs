@@ -33,7 +33,7 @@ pub use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
 pub use crate::model::{
     Alignment, CanvasColor, CanvasDash, CanvasKind, CanvasPoint, CanvasVector, Color, ColorSpec,
     ContentInput, ContentNode, ContentObject, CornerRadius, Decoration, DecorationStyle, Dimension,
-    DocumentDefinition, DocumentInfo, DynamicContent, Func, ImageCover, ImageSource,
+    DocumentDefinition, DocumentInfo, DynamicContent, Fit, Func, ImageCover, ImageSource,
     InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin, LineStyle,
     ListSeparator, ListType, PageBreak, PageBreakBefore, PageMarginsSpec, PageOrientation,
     PageSize, PageSizeSpec, PdfPermissions, Style, StyleRef, TableDefinition, TableHeights,
@@ -136,6 +136,12 @@ pub fn table<D: Into<Dimension>>(widths: impl IntoIterator<Item = D>) -> Table {
 /// Empty text with a page break after it.
 pub fn page_break() -> Node {
     text("").page_break_after()
+}
+
+/// A QR code of `data` (5 points per module unless [`Node::qr_fit`]; colored with
+/// [`Styled::background`] and [`Node::foreground`]).
+pub fn qr(data: impl Into<String>) -> Node {
+    node(|o| o.qr = Some(data.into()))
 }
 
 /// A table of contents of the text nodes marked with [`Styled::toc_item`].
@@ -506,9 +512,38 @@ impl Node {
         self.with(|o| o.counter = Some(n))
     }
 
+    /// QR code: module size `floor(size / modules)`, so the code is at most `size` wide.
+    pub fn qr_fit(self, size: f32) -> Self {
+        self.with(|o| o.fit = Some(Fit::Size(size)))
+    }
+    /// QR code module color (default black).
+    pub fn foreground(self, color: impl Into<ColorSpec>) -> Self {
+        self.with(|o| o.foreground = Some(color.into()))
+    }
+    /// QR code quiet zone, in modules (default 0).
+    pub fn qr_padding(self, modules: f32) -> Self {
+        self.with(|o| o.padding = Some(modules))
+    }
+    /// QR code version 1..=40 (default: the smallest that fits).
+    pub fn qr_version(self, version: i32) -> Self {
+        self.with(|o| o.version = Some(version))
+    }
+    /// QR code error correction: `"L"` (default), `"M"`, `"Q"` or `"H"`.
+    pub fn ecc_level(self, level: impl Into<String>) -> Self {
+        self.with(|o| o.ecc_level = Some(level.into()))
+    }
+    /// QR code mode: `"numeric"`, `"alphanumeric"` or `"octet"` (default: the smallest).
+    pub fn qr_mode(self, mode: impl Into<String>) -> Self {
+        self.with(|o| o.mode = Some(mode.into()))
+    }
+    /// QR code mask 0..=7 (default: the best).
+    pub fn qr_mask(self, mask: i32) -> Self {
+        self.with(|o| o.mask = Some(mask))
+    }
+
     /// Images and SVGs: fit inside `width` x `height`, keeping the aspect ratio.
     pub fn fit(self, width: f32, height: f32) -> Self {
-        self.with(|o| o.fit = Some([width, height]))
+        self.with(|o| o.fit = Some(Fit::Box([width, height])))
     }
     /// Images and SVGs: fill `width` x `height` and clip.
     pub fn cover(self, width: f32, height: f32) -> Self {

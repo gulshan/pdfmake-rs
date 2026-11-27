@@ -15,7 +15,6 @@ const PDFMAKE_PROPERTIES = new Set([
   "outlineExpanded",
   "outlineParentId",
   // other elements
-  "qr",
   "attachment",
   "icon",
   // text and styles

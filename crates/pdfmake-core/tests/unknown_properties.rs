@@ -10,7 +10,7 @@ fn reports_paths_of_unknown_properties() {
         "content": [
             "plain",
             { "text": "linked", "linkToFile": "notes.txt", "bold": true },
-            { "stack": [{ "qr": "data" }, { "text": "ok", "colour": "red" }] },
+            { "stack": [{ "attachment": "data" }, { "text": "ok", "colour": "red" }] },
             { "table": { "body": [[{ "text": "cell", "verticalAlignment": "middle" }]] } },
             { "ul": ["a"], "type": "square" }
         ]
@@ -20,7 +20,7 @@ fn reports_paths_of_unknown_properties() {
         // serde_json objects iterate in key order
         [
             "content[1].linkToFile",
-            "content[2].stack[0].qr",
+            "content[2].stack[0].attachment",
             "content[2].stack[1].colour",
             "styles.header.fontSze",
         ]

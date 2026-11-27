@@ -666,9 +666,10 @@ pub struct ContentObject {
     pub width: Option<Dimension>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub height: Option<Dimension>,
-    /// Image/SVG: scale to fit inside `[width, height]` keeping aspect ratio.
+    /// Image/SVG: scale to fit inside `[width, height]` keeping aspect ratio. QR code: the
+    /// size to fit in (a number).
     #[cfg_attr(feature = "serde", serde(default))]
-    pub fit: Option<[f32; 2]>,
+    pub fit: Option<Fit>,
     /// Image/SVG: scale to cover the box and clip.
     #[cfg_attr(feature = "serde", serde(default))]
     pub cover: Option<ImageCover>,
@@ -744,6 +745,28 @@ pub struct ContentObject {
         )
     )]
     pub watermark: Option<Option<WatermarkSpec>>,
+
+    // QR codes
+    /// QR code of this text (`background` and `foreground` color it, `fit` sizes it).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub qr: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub foreground: Option<ColorSpec>,
+    /// QR code: quiet zone around the code, in modules (default 0).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub padding: Option<f32>,
+    /// QR code version 1..=40 (default: the smallest that fits).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub version: Option<i32>,
+    /// QR code error correction: `L` (default), `M`, `Q` or `H`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub ecc_level: Option<String>,
+    /// QR code mode: `numeric`, `alphanumeric` or `octet` (default: the smallest).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mode: Option<String>,
+    /// QR code mask 0..=7 (default: the best).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mask: Option<i32>,
 
     // Tables of contents and references
     /// A table of contents of the text nodes marked with `tocItem`.
@@ -929,6 +952,15 @@ impl ContentObject {
     pub fn background_color(&self) -> Option<&str> {
         self.background.as_ref()?.as_ref()?.as_str()
     }
+}
+
+/// `fit`: `[width, height]` for images and SVGs, a size for QR codes.
+#[derive(Debug, Clone, Copy, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum Fit {
+    Box([f32; 2]),
+    Size(f32),
 }
 
 /// Table definition (`table` property on `ContentObject`).
@@ -1969,7 +2001,7 @@ impl Color {
 }
 
 /// Deserializes a document definition and returns the paths of the properties the model does
-/// not know (`content[2].qr`, `styles.header.fontSze`), in the order the deserializer visits
+/// not know (`content[2].attachment`, `styles.header.fontSze`), in the order the deserializer visits
 /// them (key order for `serde_json` values). Properties inside
 /// values that can take several shapes (such as `header` objects) are not reported.
 #[cfg(feature = "serde")]

@@ -19,7 +19,7 @@ use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
     Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration,
-    DecorationStyle, Dimension, DocumentDefinition, DynamicContent, ImageSource, Inheritable,
+    DecorationStyle, Dimension, DocumentDefinition, DynamicContent, Fit, ImageSource, Inheritable,
     InlineTableLayout, LinkTargets, ListSeparator, ListType, PageBreak, PageBreakBefore,
     PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
     UnbreakableOverflowPolicy, Watermark, WatermarkSpec, WordBreak,
@@ -1637,6 +1637,8 @@ impl<'a> LayoutEngine<'a> {
             self.layout_image(obj, &style)?;
         } else if let Some(ref vectors) = obj.canvas {
             self.layout_canvas(vectors, &style)?;
+        } else if obj.qr.is_some() {
+            self.layout_qr(obj, &style)?;
         }
 
         self.area_left = saved_left;
@@ -1798,6 +1800,9 @@ impl<'a> LayoutEngine<'a> {
                 } else if let Some(ref vectors) = obj.canvas {
                     let w = canvas::measure(vectors).0;
                     (w, w)
+                } else if obj.qr.is_some() {
+                    let w = qr_code(obj)?.size;
+                    (w, w)
                 } else {
                     (0.0, 0.0)
                 };
@@ -1876,6 +1881,51 @@ impl<'a> LayoutEngine<'a> {
     /// pdfmake `ElementWriter.addCanvas`: the canvas moves to the next page when it does not
     /// fit, is an error when it is taller than a whole page, and is aligned by its measured
     /// width (without margins, as pdfmake after 0.3.15).
+    /// pdfmake `addQr`: the code's background square and one square per dark module, placed
+    /// like a canvas.
+    fn layout_qr(
+        &mut self,
+        obj: &ContentObject,
+        style: &ResolvedStyle,
+    ) -> Result<(), PdfMakeError> {
+        let code = qr_code(obj)?;
+        self.ensure_space(code.size)?;
+        let offset = match style.alignment {
+            Alignment::Right => self.area_width - code.size,
+            Alignment::Center => (self.area_width - code.size) / 2.0,
+            Alignment::Left | Alignment::Justify => 0.0,
+        };
+        let (x, y) = (self.area_left + offset, self.cursor_y);
+        let square = |sx: f32, sy: f32, w: f32, color: Color| PositionedVector {
+            path: vec![PathOp::Rect(x + sx, y + sy, w, w)],
+            fill: Some(Paint::Solid(color)),
+            stroke: None,
+            fill_opacity: 1.0,
+            stroke_opacity: 1.0,
+            line_width: 1.0,
+            dash: None,
+            line_join: 0,
+            line_cap: 0,
+        };
+        self.push_item(PageItem::Vector(square(
+            0.0,
+            0.0,
+            code.size,
+            code.background,
+        )));
+        let (m, pad) = (code.module, code.module * code.padding);
+        for (i, row) in code.matrix.iter().enumerate() {
+            for (j, &dark) in row.iter().enumerate() {
+                if dark {
+                    let v = square(m * j as f32 + pad, m * i as f32 + pad, m, code.foreground);
+                    self.push_item(PageItem::Vector(v));
+                }
+            }
+        }
+        self.cursor_y += code.size;
+        Ok(())
+    }
+
     fn layout_canvas(
         &mut self,
         vectors: &[crate::model::CanvasVector],
@@ -2802,6 +2852,52 @@ impl<'a> LayoutEngine<'a> {
     }
 }
 
+/// An encoded QR code with pdfmake's sizing (`qrEnc.buildCanvas`).
+struct QrCode {
+    matrix: Vec<Vec<bool>>,
+    /// Module size: `floor(fit / modules)`, or 5.
+    module: f32,
+    /// Quiet zone in modules.
+    padding: f32,
+    size: f32,
+    background: Color,
+    foreground: Color,
+}
+
+fn qr_code(obj: &ContentObject) -> Result<QrCode, PdfMakeError> {
+    let data = obj.qr.as_deref().unwrap_or_default();
+    let options = crate::qr::QrOptions {
+        version: obj.version,
+        ecc_level: obj.ecc_level.as_deref(),
+        mode: obj.mode.as_deref(),
+        mask: obj.mask,
+    };
+    let matrix = crate::qr::encode_matrix(data, &options)
+        .map_err(|e| PdfMakeError::InvalidDocument(format!("QR code: {e}")))?;
+    let n = matrix.len() as f32;
+    let module = match obj.fit {
+        Some(Fit::Size(fit)) if fit != 0.0 => (fit / n).floor(),
+        _ => 5.0,
+    };
+    let padding = obj.padding.unwrap_or(0.0);
+    let white = Color::rgb(255, 255, 255);
+    Ok(QrCode {
+        size: n * module + module * padding * 2.0,
+        module,
+        padding,
+        matrix,
+        background: obj
+            .background_color()
+            .and_then(Color::parse)
+            .unwrap_or(white),
+        foreground: obj
+            .foreground
+            .as_ref()
+            .and_then(ColorSpec::color)
+            .unwrap_or(Color::BLACK),
+    })
+}
+
 /// `runs` with `sup` / `sub` font sizes applied (`None`: no run needs it).
 fn sized_runs(runs: &[(String, ResolvedStyle)]) -> Option<Vec<(String, ResolvedStyle)>> {
     runs.iter().any(|(_, s)| s.sup || s.sub).then(|| {
@@ -2821,7 +2917,7 @@ fn fixed_dimension(d: &Option<Dimension>) -> Option<f32> {
 /// pdfmake image sizing. Returns `(box_w, box_h, [dx, dy, draw_w, draw_h], clip)`.
 fn image_box(obj: &ContentObject, data: &ImageData) -> (f32, f32, [f32; 4], bool) {
     let (iw, ih) = (data.width.max(f32::EPSILON), data.height.max(f32::EPSILON));
-    if let Some([fw, fh]) = obj.fit {
+    if let Some(Fit::Box([fw, fh])) = obj.fit {
         let factor = if iw / ih > fw / fh.max(f32::EPSILON) {
             fw / iw
         } else {
@@ -2904,6 +3000,8 @@ fn node_type(node: &ContentNode) -> &'static str {
                 "image"
             } else if o.svg.is_some() {
                 "svg"
+            } else if o.qr.is_some() {
+                "qr"
             } else {
                 "unknown"
             }

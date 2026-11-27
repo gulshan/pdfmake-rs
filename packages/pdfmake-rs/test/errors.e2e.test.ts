@@ -91,12 +91,12 @@ describe.skipIf(!built)("errors", async () => {
   it("rejects or warns about ignored properties with the strict option", async () => {
     const doc = {
       patterns: {},
-      content: [{ qr: "data" }, { text: "a", colour: "red" }],
+      content: [{ attachment: "data" }, { text: "a", colour: "red" }],
     } as never;
     const error = await caught(() => node.render(doc, { strict: true }));
     expect(error.code).toBe("UNKNOWN_PROPERTIES");
     expect(error.properties).toEqual([
-      { path: "content[0].qr", property: "qr", kind: "unsupported" },
+      { path: "content[0].attachment", property: "attachment", kind: "unsupported" },
       { path: "content[1].colour", property: "colour", kind: "unknown" },
       { path: "patterns", property: "patterns", kind: "unsupported" },
     ]);

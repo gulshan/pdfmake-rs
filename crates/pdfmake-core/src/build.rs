@@ -1174,6 +1174,32 @@ impl DocumentDefinition {
         self.compress = Some(on);
         self
     }
+    /// PDF version: `"1.4"` … `"1.7"`, `"1.7ext3"` (other than `"1.3"`: with XMP metadata).
+    pub fn version(mut self, version: impl Into<String>) -> Self {
+        self.version = Some(version.into());
+        self
+    }
+    /// `"PDF/A-1b"`, `"PDF/A-2"`, `"PDF/A-3a"`, … or `"PDF/UA"` identification (use with
+    /// [`Self::version`] for the XMP metadata).
+    pub fn subset(mut self, subset: impl Into<String>) -> Self {
+        self.subset = Some(subset.into());
+        self
+    }
+    /// Marks the PDF as tagged (its content is not tagged).
+    pub fn tagged(mut self, on: bool) -> Self {
+        self.tagged = Some(on);
+        self
+    }
+    /// Viewers show the title instead of the file name.
+    pub fn display_title(mut self, on: bool) -> Self {
+        self.display_title = Some(on);
+        self
+    }
+    /// Document language, such as `"en-US"`.
+    pub fn language(mut self, language: impl Into<String>) -> Self {
+        self.language = Some(language.into());
+        self
+    }
     /// Embeds a file, listed in the viewer's attachments under its name (default `key`).
     pub fn file(mut self, key: impl Into<String>, file: FileSpec) -> Self {
         self.files

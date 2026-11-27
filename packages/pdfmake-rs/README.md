@@ -165,6 +165,12 @@ several shapes (such as a `header` object) are not checked.
 - An attachment from the VFS without a `name` is named after its VFS entry (pdfmake names it
   after the file's bytes), and an `attachment` node in an `auto`-width column is as wide as its
   icon (pdfmake fails).
+- Output is deterministic: without `version` the header says PDF 1.7 (pdfmake writes 1.3 and
+  uses the same later features), and `info` has only the entries you give (pdfmake adds
+  `Producer` and `Creator` "pdfmake" and the current `CreationDate`). Encrypted documents are
+  PDF 1.7 whatever the `version` (AES-256). Like pdfmake, versions other than 1.3 add XMP
+  metadata, and `subset` only adds the PDF/A or PDF/UA identification (and an sRGB output
+  intent); `tagged` marks the PDF as tagged without tagging its content.
 - `fontFeatures` also accepts `{ liga: false }` and `"-liga"` to turn default features off.
 - Some document features are accepted but not rendered yet; see the header of
   `src/types/document.ts`.

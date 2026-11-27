@@ -1,4 +1,5 @@
 mod files;
+mod meta;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -462,6 +463,8 @@ pub fn render_pdf(
     let compress = doc.compress.unwrap_or(true);
     let encrypting = doc.user_password.is_some() || doc.owner_password.is_some();
     let mut pdf = Pdf::new();
+    let settings = meta::DocSettings::new(doc, encrypting);
+    pdf.set_version(settings.version.0, settings.version.1);
 
     let catalog_id = Ref::new(1);
     let pages_id = Ref::new(2);
@@ -589,10 +592,28 @@ pub fn render_pdf(
     let (embedded_tree, associated_files) = files.catalog_entries();
 
     // Write Catalog & Document Info
+    let catalog_refs = meta::write_catalog_objects(&mut pdf, &mut alloc, doc, &settings, compress);
     {
         let print_action = options.open_action_as_print.then(&mut alloc);
         let mut catalog = pdf.catalog(catalog_id);
         catalog.pages(pages_id);
+        if let Some(ref lang) = doc.language {
+            catalog.lang(TextStr(lang));
+        }
+        let entries: [(&[u8], Option<Ref>); 4] = [
+            (b"MarkInfo", catalog_refs.mark_info),
+            (b"StructTreeRoot", catalog_refs.struct_tree_root),
+            (b"ViewerPreferences", catalog_refs.viewer_preferences),
+            (b"Metadata", catalog_refs.metadata),
+        ];
+        for (key, r) in entries {
+            if let Some(r) = r {
+                catalog.pair(Name(key), r);
+            }
+        }
+        if let Some(intent) = catalog_refs.output_intent {
+            catalog.insert(Name(b"OutputIntents")).array().item(intent);
+        }
         if !destinations.is_empty() || !embedded_tree.is_empty() {
             let mut names = catalog.names();
             if !destinations.is_empty() {
@@ -654,26 +675,7 @@ pub fn render_pdf(
     }
     let mut pattern_count = 0usize;
     if let Some(ref info) = doc.info {
-        let info_id = alloc();
-        let mut info_writer = pdf.document_info(info_id);
-        if let Some(ref t) = info.title {
-            info_writer.title(TextStr(t));
-        }
-        if let Some(ref a) = info.author {
-            info_writer.author(TextStr(a));
-        }
-        if let Some(ref s) = info.subject {
-            info_writer.subject(TextStr(s));
-        }
-        if let Some(ref k) = info.keywords {
-            info_writer.keywords(TextStr(k));
-        }
-        if let Some(ref c) = info.creator {
-            info_writer.creator(TextStr(c));
-        }
-        if let Some(ref p) = info.producer {
-            info_writer.producer(TextStr(p));
-        }
+        meta::write_info(&mut pdf, &mut alloc, info);
     }
 
     // Write Font objects (subset to the used glyphs)
@@ -687,7 +689,8 @@ pub fn render_pdf(
                 }
             }
             FontKind::Embedded(font) => {
-                write_embedded_font(&mut pdf, &mut alloc, res.font_ref, font, compress)?;
+                let cid_set = settings.subset.is_some_and(meta::Subset::needs_cid_set);
+                write_embedded_font(&mut pdf, &mut alloc, res.font_ref, font, compress, cid_set)?;
             }
         }
     }
@@ -983,6 +986,10 @@ pub fn render_pdf(
         page_writer.parent(pages_id);
         page_writer.media_box(Rect::new(0.0, 0.0, page.size.width, page.size.height));
         page_writer.contents(content_id);
+        if settings.tagged {
+            // pdfkit: pages of documents with a `MarkInfo` use the structure order.
+            page_writer.pair(Name(b"Tabs"), Name(b"S"));
+        }
         if !annotations.is_empty() {
             page_writer.annotations(annotations);
         }
@@ -1036,6 +1043,7 @@ fn write_embedded_font(
     font_ref: Ref,
     font: &mut EmbeddedFont,
     compress: bool,
+    cid_set: bool,
 ) -> Result<(), PdfMakeError> {
     let cid_font_ref = alloc();
     let descriptor_ref = alloc();
@@ -1126,7 +1134,22 @@ fn write_embedded_font(
     } else {
         desc.font_file2(stream_ref);
     }
+    // pdfkit (PDF/A-1, PDF/UA): the CIDs present in the font.
+    let cid_set_ref = cid_set.then(&mut *alloc);
+    if let Some(r) = cid_set_ref {
+        desc.pair(Name(b"CIDSet"), r);
+    }
     desc.finish();
+    if let Some(r) = cid_set_ref {
+        let max_cid = font.cids.iter().copied().max().unwrap_or(0) as usize;
+        let mut bits = vec![0u8; max_cid / 8 + 1];
+        bits[0] |= 0x80; // .notdef
+        for &gid in font.used_gids.keys() {
+            let c = font.cids[gid as usize] as usize;
+            bits[c / 8] |= 0x80 >> (c % 8);
+        }
+        pdf.stream(r, &bits);
+    }
 
     let (payload, compressed) = maybe_compress(&font_data, compress);
     let mut font_stream = pdf.stream(stream_ref, &payload);

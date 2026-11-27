@@ -29,11 +29,11 @@ pub use model::{
     Alignment, AttachmentRef, CallbackId, CallbackRef, CanvasKind, Color, ColorSpec, ContentInput,
     ContentNode, ContentObject, Decoration, DecorationStyle, Dimension, DocumentDefinition,
     DocumentInfo, DynamicContent, FileSpec, Fit, FontFeatures, Func, ImageCover, ImageSource,
-    InheritKeyword, Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber,
-    LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore,
-    PageMargins, PageOrientation, PageSize, PdfPermissions, Position, Style, StyleNames, StyleRef,
-    TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem,
-    UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
+    InfoValue, InheritKeyword, Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle,
+    LayoutNumber, LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak,
+    PageBreakBefore, PageMargins, PageOrientation, PageSize, PdfPermissions, Position, Style,
+    StyleNames, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc,
+    TocItem, UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
 };
 pub use standard_fonts::StandardFont;
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};

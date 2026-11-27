@@ -196,6 +196,28 @@ describe.skipIf(!built)("api extras", async () => {
     expect(() => sync.renderSync(doc({ mode: "numeric" }) as never)).toThrow(/QR code: invalid data format/);
   });
 
+  it("writes info dates and document settings", () => {
+    const pdfMake = sync.createPdfMake();
+    const out = Buffer.from(
+      pdfMake.renderSync(
+        {
+          version: "1.4",
+          language: "de-DE",
+          tagged: true,
+          info: { title: "T", creationDate: new Date(Date.UTC(2026, 0, 2, 3, 4, 5)) },
+          compress: false,
+          content: [{ text: "x", fontFeatures: ["smcp"] }],
+        },
+        { strict: true },
+      ),
+    ).toString("latin1");
+    expect(out.startsWith("%PDF-1.4")).toBe(true);
+    expect(out).toContain("/CreationDate (D:20260102030405Z)");
+    expect(out).toContain("<xmp:CreateDate>2026-01-02T03:04:05Z</xmp:CreateDate>");
+    expect(out).toContain("/Lang (de-DE)");
+    expect(out).toContain("/StructTreeRoot");
+  });
+
   it("embeds files and attachments from bytes, data URLs and the VFS", () => {
     const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
     const csv = new TextEncoder().encode("a,b\n1,2\n");

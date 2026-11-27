@@ -98,6 +98,15 @@ function callPageBreakBefore(fn: AnyFn, index: number, nodes: LayoutNodeInfo[]):
   return fn(withStackFlag(current), queries, nextPage(), previous());
 }
 
+/** A PDF date string in UTC: `D:YYYYMMDDHHmmssZ`. */
+function pdfDate(date: Date): string {
+  const p = (n: number, w = 2) => String(n).padStart(w, "0");
+  return (
+    `D:${p(date.getUTCFullYear(), 4)}${p(date.getUTCMonth() + 1)}${p(date.getUTCDate())}` +
+    `${p(date.getUTCHours())}${p(date.getUTCMinutes())}${p(date.getUTCSeconds())}Z`
+  );
+}
+
 /**
  * Walks `docDefinition` and `tableLayouts`, replacing JS functions with `{ __cbId: number }`
  * markers, and returns a trampoline dispatcher invoked from WASM.
@@ -117,6 +126,9 @@ export function extractCallbacks(docDefinition: unknown, tableLayouts?: Record<s
     }
     if (value instanceof Uint8Array || value instanceof ArrayBuffer) {
       return value;
+    }
+    if (value instanceof Date) {
+      return pdfDate(value); // `info.creationDate` / `modDate`, as pdfkit writes them
     }
     if (
       value !== null &&

@@ -17,14 +17,6 @@ const PDFMAKE_PROPERTIES = new Set([
   "snakingColumns",
   // document settings
   "patterns",
-  "version",
-  "subset",
-  "tagged",
-  "displayTitle",
-  "language",
-  "creationDate",
-  "modDate",
-  "trapped",
 ]);
 
 /** Most properties listed in an error message; `PdfMakeError.properties` has all of them. */

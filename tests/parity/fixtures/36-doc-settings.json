@@ -1,0 +1,56 @@
+{
+  "version": "1.5",
+  "subset": "PDF/A-2b",
+  "tagged": true,
+  "displayTitle": true,
+  "language": "en-US",
+  "info": {
+    "title": "Document settings",
+    "author": "pdfmake-rs",
+    "subject": "Settings, extends and fontFeatures",
+    "keywords": "pdf, settings",
+    "trapped": "False",
+    "Custom Key": "custom value",
+    "empty": ""
+  },
+  "styles": {
+    "base": { "fontSize": 14, "color": "blue" },
+    "emph": { "extends": "base", "bold": true },
+    "warn": { "color": "red", "italics": true },
+    "chain": { "extends": ["emph", "warn"], "fontSize": 18 },
+    "loopA": { "extends": "loopB", "color": "green" },
+    "loopB": { "extends": "loopA", "fontSize": 16, "color": "purple" },
+    "smallCaps": { "fontFeatures": ["smcp"] },
+    "fancy": { "extends": "smallCaps", "color": "#336699" }
+  },
+  "content": [
+    { "text": "Base style", "style": "base" },
+    { "text": "Emph extends base", "style": "emph" },
+    { "text": "Chain extends emph and warn, own size", "style": "chain" },
+    { "text": "Emph then warn", "style": ["emph", "warn"] },
+    { "text": "Cycle A", "style": "loopA" },
+    { "text": "Cycle B", "style": "loopB" },
+    { "text": "Unknown parent", "style": { "extends": "missing" } },
+    { "text": "Small caps text: Hello World 0123", "fontFeatures": ["smcp"] },
+    { "text": "Oldstyle figures 0123456789", "fontFeatures": ["onum"] },
+    { "text": "No ligatures: fi fl office", "fontFeatures": { "liga": false } },
+    { "text": "Default ligatures: fi fl office" },
+    { "text": "Inherited small caps via extends", "style": "fancy" },
+    {
+      "text": [
+        "Mixed: ",
+        { "text": "small caps", "fontFeatures": ["smcp"] },
+        " and ",
+        { "text": "figures 2026", "fontFeatures": ["onum"] },
+        " inline, with a long tail that wraps onto the next line to check the measured widths of featured runs."
+      ]
+    },
+    {
+      "columns": [
+        { "width": "auto", "text": "Auto width SMALL caps", "fontFeatures": ["smcp"] },
+        { "width": "auto", "text": "Auto width normal" }
+      ],
+      "columnGap": 10
+    }
+  ]
+}

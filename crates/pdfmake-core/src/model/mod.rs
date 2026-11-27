@@ -361,6 +361,23 @@ pub struct DocumentDefinition {
     pub permissions: Option<PdfPermissions>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub compress: Option<bool>,
+    /// PDF version: `"1.3"` (the default), `"1.4"`, `"1.5"`, `"1.6"`, `"1.7"` or `"1.7ext3"`.
+    /// Versions other than 1.3 add XMP metadata.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub version: Option<String>,
+    /// `"PDF/A-1"`, `"PDF/A-1a"`, `"PDF/A-1b"`, `"PDF/A-2"`, … `"PDF/A-3b"` or `"PDF/UA"`:
+    /// the identification metadata (and for PDF/A, an sRGB output intent).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub subset: Option<String>,
+    /// Marks the PDF as tagged (an empty structure tree; content is not tagged).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub tagged: Option<bool>,
+    /// Viewers show `info.title` instead of the file name.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub display_title: Option<bool>,
+    /// Document language, such as `"en-US"`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub language: Option<String>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub unbreakable_overflow: Option<UnbreakableOverflowPolicy>,
     /// Text drawn diagonally across every page (sections may override it).
@@ -1769,6 +1786,16 @@ impl StyleNames {
     }
 }
 
+/// A custom `info` value.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum InfoValue {
+    Bool(bool),
+    Number(f64),
+    Text(String),
+}
+
 /// PDF document metadata.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -1786,6 +1813,19 @@ pub struct DocumentInfo {
     pub creator: Option<String>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub producer: Option<String>,
+    /// A PDF date, `D:YYYYMMDDHHmmssZ` (the TS package converts `Date` objects).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub creation_date: Option<String>,
+    /// A PDF date, `D:YYYYMMDDHHmmssZ` (the TS package converts `Date` objects).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub mod_date: Option<String>,
+    /// `"True"`, `"False"` or `"Unknown"`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub trapped: Option<String>,
+    /// Other entries, written as given (spaces removed from the keys); empty values are
+    /// skipped.
+    #[cfg_attr(feature = "serde", serde(flatten))]
+    pub custom: std::collections::BTreeMap<String, Option<InfoValue>>,
 }
 
 /// PDF encryption permissions.

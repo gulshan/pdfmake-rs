@@ -560,6 +560,7 @@ export interface NodeQueries {
 
 // ---------------------------------------------------------------- document
 
+/** Document information. Other (custom) keys are written too, without their spaces. */
 export interface TDocumentInformation {
   title?: string;
   author?: string;

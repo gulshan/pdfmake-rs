@@ -1306,6 +1306,26 @@ struct LayoutEngine<'a> {
     row_break_offset: f32,
     /// `id` of the text node being laid out: its first line becomes a named destination.
     pending_destination: Option<&'a str>,
+    /// Laying out an image, SVG, canvas, QR code or attachment with its own
+    /// `absolutePosition`: it stays where it is placed, even when it does not fit.
+    no_break: bool,
+}
+
+/// Flow state saved while a positioned node is laid out (pdfmake `beginDetachedBlock`).
+struct Detached {
+    page: usize,
+    cursor_y: f32,
+    area_left: f32,
+    area_width: f32,
+    reserved_bottom: f32,
+    row_break_offset: f32,
+    no_break: bool,
+    /// Horizontal move of the pending list markers (pdfmake draws a marker at the x of the
+    /// item's first line).
+    marker_dx: f32,
+    /// `break_y` of the pages that existed: page breaks of positioned content do not split
+    /// the tables around it.
+    break_ys: Vec<Option<f32>>,
 }
 
 /// pdfmake `getNodeId`: the node's `id`, or the first `id` among its inline text items.
@@ -1361,6 +1381,7 @@ impl<'a> LayoutEngine<'a> {
             reserved_bottom: 0.0,
             row_break_offset: 0.0,
             pending_destination: None,
+            no_break: false,
         };
         engine.set_geometry(page_size, margins);
         engine
@@ -1433,6 +1454,9 @@ impl<'a> LayoutEngine<'a> {
 
     /// Breaks to a new page if `h` does not fit (unless already at the top of a page).
     fn ensure_space(&mut self, h: f32) -> Result<(), PdfMakeError> {
+        if self.no_break {
+            return Ok(());
+        }
         if self.cursor_y + h > self.max_y() && !self.at_flow_top() {
             self.new_page()?;
         }
@@ -1631,6 +1655,7 @@ impl<'a> LayoutEngine<'a> {
         style.margin = ZERO_MARGINS;
         style.apply_object(obj, self.named_styles);
 
+        let detached = self.begin_detached(obj, &mut style);
         self.cursor_y += style.margin.top;
 
         let saved_left = self.area_left;
@@ -1678,7 +1703,81 @@ impl<'a> LayoutEngine<'a> {
         self.area_left = saved_left;
         self.area_width = saved_width;
         self.cursor_y += style.margin.bottom;
+        if let Some(saved) = detached {
+            self.end_detached(saved);
+        }
         Ok(())
+    }
+
+    /// pdfmake `absolutePosition` (page coordinates; the width up to the right page margin)
+    /// and `relativePosition` (an offset from the current position): the node is laid out
+    /// there without margins, and the flow continues where it was.
+    fn begin_detached(
+        &mut self,
+        obj: &ContentObject,
+        style: &mut ResolvedStyle,
+    ) -> Option<Detached> {
+        if obj.absolute_position.is_none() && obj.relative_position.is_none() {
+            return None;
+        }
+        let mut saved = Detached {
+            marker_dx: 0.0,
+            page: self.current_page,
+            cursor_y: self.cursor_y,
+            area_left: self.area_left,
+            area_width: self.area_width,
+            reserved_bottom: self.reserved_bottom,
+            row_break_offset: self.row_break_offset,
+            no_break: self.no_break,
+            break_ys: self.pages.iter().map(|p| p.break_y).collect(),
+        };
+        style.margin = ZERO_MARGINS;
+        self.row_break_offset = 0.0;
+        if let Some(p) = obj.absolute_position {
+            let x = p.x.unwrap_or(0.0);
+            // Headers, footers and backgrounds span the whole page.
+            let right = if self.fixed_area {
+                0.0
+            } else {
+                self.margins.right
+            };
+            self.area_left = x;
+            self.area_width = (self.page_size.width - x - right).max(1.0);
+            self.cursor_y = p.y.unwrap_or(0.0);
+            self.reserved_bottom = 0.0;
+            // pdfmake `addImage`, `addCanvas`, …: only nodes without `absolutePosition` move to
+            // the next page when they do not fit.
+            self.no_break = obj.image.is_some()
+                || obj.svg.is_some()
+                || obj.canvas.is_some()
+                || obj.qr.is_some()
+                || obj.attachment.is_some();
+        }
+        if let Some(p) = obj.relative_position {
+            self.area_left += p.x.unwrap_or(0.0);
+            self.cursor_y += p.y.unwrap_or(0.0);
+        }
+        saved.marker_dx = self.area_left - saved.area_left;
+        for m in &mut self.pending_markers {
+            m.list_left += saved.marker_dx;
+        }
+        Some(saved)
+    }
+
+    fn end_detached(&mut self, saved: Detached) {
+        self.current_page = saved.page;
+        self.cursor_y = saved.cursor_y;
+        self.area_left = saved.area_left;
+        self.area_width = saved.area_width;
+        self.reserved_bottom = saved.reserved_bottom;
+        self.row_break_offset = saved.row_break_offset;
+        self.no_break = saved.no_break;
+        for m in &mut self.pending_markers {
+            m.list_left -= saved.marker_dx;
+        }
+        for (page, break_y) in self.pages.iter_mut().zip(saved.break_ys) {
+            page.break_y = break_y;
+        }
     }
 
     fn layout_columns(
@@ -1980,7 +2079,7 @@ impl<'a> LayoutEngine<'a> {
     ) -> Result<(), PdfMakeError> {
         let (w, h) = canvas::measure(vectors);
         self.ensure_space(h)?;
-        if self.cursor_y + h > self.max_y() {
+        if self.cursor_y + h > self.max_y() && !self.no_break {
             return Err(PdfMakeError::InvalidDocument(
                 "Content cannot fit on a page within the available space.".into(),
             ));

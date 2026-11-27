@@ -131,7 +131,7 @@ Cancelling with a `signal` rejects with the signal's reason instead.
 
 `createPdf(doc, { strict: true })` rejects before rendering when the document has properties the
 engine ignores; `error.properties` lists each with its path and whether it is `unsupported` (a
-pdfmake feature not rendered yet, such as `qr` or `link`) or `unknown` (often a typo, such as
+pdfmake feature not rendered yet, such as `outline`) or `unknown` (often a typo, such as
 `colour`). `strict: "warn"` logs them and renders anyway. Properties inside values that can take
 several shapes (such as a `header` object) are not checked.
 

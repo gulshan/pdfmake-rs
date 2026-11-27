@@ -448,6 +448,24 @@ pub trait Styled: Sized {
     fn unbreakable(self) -> Self {
         self.with(|o| o.unbreakable = Some(true))
     }
+    /// pdfmake's `absolutePosition`: places the node at page coordinates `(x, y)`, outside
+    /// the flow (it takes no space, and its margins are ignored).
+    fn absolute_position(self, x: f32, y: f32) -> Self {
+        let p = crate::model::Position {
+            x: Some(x),
+            y: Some(y),
+        };
+        self.with(|o| o.absolute_position = Some(p))
+    }
+    /// pdfmake's `relativePosition`: moves the node by `(x, y)` from where it would be,
+    /// outside the flow (it takes no space, and its margins are ignored).
+    fn relative_position(self, x: f32, y: f32) -> Self {
+        let p = crate::model::Position {
+            x: Some(x),
+            y: Some(y),
+        };
+        self.with(|o| o.relative_position = Some(p))
+    }
     /// Node id: `pageBreakBefore` node info, and the target of `link_to_destination`.
     fn id(self, id: impl Into<String>) -> Self {
         self.with(|o| o.id = Some(id.into()))

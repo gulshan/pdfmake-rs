@@ -90,18 +90,26 @@ describe.skipIf(!built)("api extras", async () => {
 
   it("aligns table columns with the columnAlignments extension", () => {
     const table = (columnAlignments: unknown, body: unknown[][]) => ({
-      content: [{ table: { headerRows: 1, widths: ["*", 60], ...(columnAlignments ? { columnAlignments } : {}), body } }],
+      content: [
+        { table: { headerRows: 1, widths: ["*", 60], ...(columnAlignments ? { columnAlignments } : {}), body } },
+      ],
     });
     const withColumns = table(
       [null, "right"],
       [
-        [{ text: "Item", bold: true }, { text: "Qty", bold: true }],
+        [
+          { text: "Item", bold: true },
+          { text: "Qty", bold: true },
+        ],
         ["a", "1"],
         ["b", { text: "22", alignment: "center" }],
       ],
     );
     const perCell = table(undefined, [
-      [{ text: "Item", bold: true }, { text: "Qty", bold: true, alignment: "right" }],
+      [
+        { text: "Item", bold: true },
+        { text: "Qty", bold: true, alignment: "right" },
+      ],
       ["a", { text: "1", alignment: "right" }],
       ["b", { text: "22", alignment: "center" }],
     ]);
@@ -114,12 +122,22 @@ describe.skipIf(!built)("api extras", async () => {
   it("calls table line style callbacks and renders their dashes", () => {
     const calls: Array<[string, number, number]> = [];
     const doc = (layout?: object) => ({
-      content: [{ table: { body: [["a", "b"], ["c", "d"]] }, ...(layout ? { layout } : {}) }],
+      content: [
+        {
+          table: {
+            body: [
+              ["a", "b"],
+              ["c", "d"],
+            ],
+          },
+          ...(layout ? { layout } : {}),
+        },
+      ],
     });
     const dashed = sync.renderSync(
       doc({
-        hLineStyle: (i: number, node: { table: { body: unknown[] } }) => {
-          calls.push(["h", i, node.table.body.length]);
+        hLineStyle: (i: number, table: { table: { body: unknown[] } }) => {
+          calls.push(["h", i, table.table.body.length]);
           return i === 1 ? { dash: { length: 4, space: 2 } } : null;
         },
         vLineStyle: (i: number) => {
@@ -199,7 +217,9 @@ describe.skipIf(!built)("api extras", async () => {
     expect(out).toContain("/EmbeddedFiles");
     expect(out).toContain("/Subtype /FileAttachment");
     expect(out).toContain("/Subtype /text#2Fcsv");
-    expect(() => pdfMake.renderSync({ content: [{ attachment: "missing" }] } as never)).toThrow(/No attachment: missing/);
+    expect(() => pdfMake.renderSync({ content: [{ attachment: "missing" }] } as never)).toThrow(
+      /No attachment: missing/,
+    );
   });
 
   it("uses the first registered family when Roboto is not registered", () => {

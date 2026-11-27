@@ -792,6 +792,16 @@ pub struct ContentObject {
     #[cfg_attr(feature = "serde", serde(default))]
     pub page_orientation: Option<Inheritable<PageOrientation>>,
 
+    // Positioning
+    /// Places the node at these page coordinates (a missing `x` or `y` is 0), outside the
+    /// flow: it takes no space, and its margins are ignored.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub absolute_position: Option<Position>,
+    /// Moves the node by this offset from where it would be, outside the flow: it takes no
+    /// space, and its margins are ignored.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub relative_position: Option<Position>,
+
     // Root-level `section` node (pdfmake 0.3)
     #[cfg_attr(feature = "serde", serde(default))]
     pub section: Option<Box<ContentNode>>,
@@ -1280,6 +1290,16 @@ pub enum StyleRef {
     Multiple(Vec<StyleRef>),
     /// Style properties given directly (`style: { bold: true }`).
     Inline(Box<Style>),
+}
+
+/// `absolutePosition` / `relativePosition` coordinates, in points.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct Position {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub x: Option<f32>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub y: Option<f32>,
 }
 
 /// `toc`: a table of contents (a title and a borderless table of entries and page numbers).

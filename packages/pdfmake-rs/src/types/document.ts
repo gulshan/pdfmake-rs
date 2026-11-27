@@ -4,9 +4,8 @@
  * Every document typed with `@types/pdfmake`'s `TDocumentDefinitions` is assignable to
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
- * The engine accepts but does not render yet: `absolutePosition`/`relativePosition`, outlines
- * (including `toc.outlines`), patterns, `fontFeatures`, table cell overlays and
- * `snakingColumns`.
+ * The engine accepts but does not render yet: outlines (including `toc.outlines`), patterns,
+ * `fontFeatures`, table cell overlays and `snakingColumns`.
  */
 
 // ---------------------------------------------------------------- basic values
@@ -187,7 +186,11 @@ export interface ContentBase extends Style {
   headlineLevel?: number;
   /** Keep the node on one page when it fits. */
   unbreakable?: boolean;
+  /** Places the node at page coordinates (a missing `x` or `y` is 0), outside the flow: it
+   * takes no space, and its margins are ignored. */
   absolutePosition?: Position;
+  /** Moves the node by this offset from where it would be, outside the flow: it takes no space,
+   * and its margins are ignored. */
   relativePosition?: Position;
 }
 
@@ -483,7 +486,8 @@ export interface Attachment {
 export interface ContentAttachment {
   attachment: Attachment | string;
   icon?: "Push" | "GraphPush" | "GraphPushPin" | "PushPin" | "Paperclip" | "PaperclipTag" | "Graph" | "Tag";
-  width?: number;
+  /** Points (the default for other values); typed as `Size` like a column's `width`. */
+  width?: Size;
   height?: number;
 }
 

@@ -49,6 +49,8 @@ pub type PageBreakFn = dyn for<'a> Fn(&PageBreakContext<'a>) -> bool + Send + Sy
 pub type TableNumberFn = dyn Fn(usize, &TableNodeInfo, Option<usize>) -> f32 + Send + Sync;
 /// Color table layout closure: `(index, table, column)`; `None` draws nothing.
 pub type TableColorFn = dyn Fn(usize, &TableNodeInfo, Option<usize>) -> Option<Color> + Send + Sync;
+/// Table line style closure (`hLineStyle` / `vLineStyle`): `(index, table)`.
+pub type TableLineStyleFn = dyn Fn(usize, &TableNodeInfo) -> Option<LineStyle> + Send + Sync;
 
 /// Declares a pdfmake keyword enum: (de)serialized as its string, with `Other` standing for
 /// any value pdfmake does not know (pdfmake ignores those, but they still replace an
@@ -103,6 +105,34 @@ keyword_enum! {
         Underline = "underline",
         LineThrough = "lineThrough",
         Overline = "overline",
+    }
+}
+
+keyword_enum! {
+    /// `decorationStyle` (`Other` draws as `solid`).
+    DecorationStyle {
+        Solid = "solid",
+        Double = "double",
+        Dashed = "dashed",
+        Dotted = "dotted",
+        Wavy = "wavy",
+    }
+}
+
+keyword_enum! {
+    /// `wordBreak`: `break-all` breaks lines between any two characters.
+    WordBreak {
+        Normal = "normal",
+        BreakAll = "break-all",
+    }
+}
+
+keyword_enum! {
+    /// Table cell `verticalAlignment`.
+    VerticalAlignment {
+        Top = "top",
+        Middle = "middle",
+        Bottom = "bottom",
     }
 }
 
@@ -333,6 +363,65 @@ pub struct DocumentDefinition {
     pub compress: Option<bool>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub unbreakable_overflow: Option<UnbreakableOverflowPolicy>,
+    /// Text drawn diagonally across every page (sections may override it).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub watermark: Option<WatermarkSpec>,
+}
+
+/// `watermark`: the text, or the text with its options.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum WatermarkSpec {
+    Text(String),
+    Options(Watermark),
+}
+
+impl WatermarkSpec {
+    /// Options with pdfmake's defaults left unset; `None` when there is no text.
+    pub fn options(&self) -> Option<Watermark> {
+        let w = match self {
+            Self::Text(text) => Watermark {
+                text: Some(text.clone()),
+                ..Default::default()
+            },
+            Self::Options(w) => w.clone(),
+        };
+        w.text
+            .as_deref()
+            .is_some_and(|t| !t.is_empty())
+            .then_some(w)
+    }
+
+    pub(crate) fn is_inherit(&self) -> bool {
+        matches!(self, Self::Text(t) if t == "inherit")
+    }
+}
+
+/// Watermark options. Defaults: the document's default font, black, opacity 0.6, the
+/// angle of the page diagonal and the biggest font size that fits the page.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct Watermark {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub text: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub font: Option<String>,
+    /// A size in points, or `"auto"` (the default).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub font_size: Option<Dimension>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opacity: Option<f32>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub bold: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub italics: Option<bool>,
+    /// Degrees, clockwise on the page.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub angle: Option<f32>,
 }
 
 /// Allows `content` to be a single node or an array of nodes.
@@ -637,6 +726,17 @@ pub struct ContentObject {
         )
     )]
     pub footer: Option<Option<DynamicContent>>,
+    /// Section watermark: absent = document watermark, `null` = none, `"inherit"` =
+    /// previous section's.
+    #[cfg_attr(
+        feature = "serde",
+        serde(
+            default,
+            deserialize_with = "double_option",
+            skip_serializing_if = "Option::is_none"
+        )
+    )]
+    pub watermark: Option<Option<WatermarkSpec>>,
 
     #[cfg_attr(feature = "serde", serde(default))]
     pub style: Option<StyleRef>,
@@ -695,8 +795,33 @@ pub struct ContentObject {
     pub leading_indent: Option<f32>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub preserve_leading_spaces: Option<bool>,
+    /// Superscript / subscript: 58% of the font size, raised or lowered.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sup: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sub: Option<bool>,
+    /// Keep the text on one line (no wrapping, no breaking of long words).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub no_wrap: Option<bool>,
+    /// `"break-all"`: lines may break between any two characters.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub word_break: Option<WordBreak>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub preserve_trailing_spaces: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration_style: Option<DecorationStyle>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration_color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration_thickness: Option<f32>,
 
     // Table cell properties
+    /// Table cell: `top` (default), `middle` or `bottom` within its row.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub vertical_alignment: Option<VerticalAlignment>,
+    /// Table: position of a table narrower than the available width.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub table_alignment: Option<Alignment>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub col_span: Option<usize>,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -880,6 +1005,42 @@ pub struct InlineTableLayout {
     pub fill_opacity: Option<LayoutNumber>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub default_border: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub h_line_style: Option<LayoutLineStyle>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub v_line_style: Option<LayoutLineStyle>,
+}
+
+/// A table line style: `{ dash: { length, space } }`, or `null` for a solid line.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+pub struct LineStyle {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub dash: Option<CanvasDash>,
+}
+
+impl LineStyle {
+    /// A dashed line: `length` on, `space` off.
+    pub fn dashed(length: f32, space: f32) -> Self {
+        Self {
+            dash: Some(CanvasDash {
+                length,
+                space: Some(space),
+                phase: None,
+            }),
+        }
+    }
+}
+
+/// `hLineStyle` / `vLineStyle` of a table layout.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum LayoutLineStyle {
+    Callback(CallbackRef),
+    Static(Option<LineStyle>),
+    #[cfg_attr(feature = "serde", serde(skip))]
+    Fn(Func<TableLineStyleFn>),
 }
 
 /// Width or height: a number, `"auto"`, `"*"` or a percentage such as `"35%"`. Like
@@ -1002,6 +1163,31 @@ pub struct Style {
     pub link_to_page: Option<f64>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub link_to_destination: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub opacity: Option<f32>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub leading_indent: Option<f32>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub preserve_leading_spaces: Option<bool>,
+    /// Superscript / subscript: 58% of the font size, raised or lowered.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sup: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sub: Option<bool>,
+    /// Keep the text on one line (no wrapping, no breaking of long words).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub no_wrap: Option<bool>,
+    /// `"break-all"`: lines may break between any two characters.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub word_break: Option<WordBreak>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub preserve_trailing_spaces: Option<bool>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration_style: Option<DecorationStyle>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration_color: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub decoration_thickness: Option<f32>,
 }
 
 /// Link targets of a node or style (any of them may be set; each makes its own annotation).
@@ -1400,7 +1586,7 @@ pub struct CanvasPoint {
 }
 
 /// `dash: { length, space, phase }` (`space` defaults to `length`).
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 pub struct CanvasDash {
     #[cfg_attr(feature = "serde", serde(default))]

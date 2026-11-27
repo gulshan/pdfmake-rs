@@ -1,7 +1,9 @@
 #[cfg(feature = "serde")]
 use serde::Serialize;
 
-use crate::model::{CallbackId, ContentNode, PageBreak, PageOrientation, PageSize, StyleRef};
+use crate::model::{
+    CallbackId, ContentNode, LineStyle, PageBreak, PageOrientation, PageSize, StyleRef,
+};
 use crate::PdfMakeError;
 
 /// Metadata about a table node passed to `TableLayout` methods and JS layout callbacks.
@@ -169,6 +171,17 @@ pub trait CallbackResolver {
         _node: &TableNodeInfo,
         _col_index: Option<usize>,
     ) -> Result<Option<String>, PdfMakeError> {
+        Ok(None)
+    }
+
+    /// Evaluates a line style table layout callback (`hLineStyle`, `vLineStyle`).
+    /// `Ok(None)` draws a solid line.
+    fn resolve_table_line_style(
+        &self,
+        _cb_id: CallbackId,
+        _index: usize,
+        _node: &TableNodeInfo,
+    ) -> Result<Option<LineStyle>, PdfMakeError> {
         Ok(None)
     }
 }

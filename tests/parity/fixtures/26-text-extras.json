@@ -1,0 +1,228 @@
+{
+  "content": [
+    {
+      "text": [
+        "E = mc",
+        {
+          "text": "2",
+          "sup": true
+        },
+        " and H",
+        {
+          "text": "2",
+          "sub": true
+        },
+        "O, footnote",
+        {
+          "text": "12",
+          "sup": true,
+          "color": "red"
+        },
+        "."
+      ]
+    },
+    {
+      "text": [
+        "Big ",
+        {
+          "text": "sup",
+          "sup": true,
+          "fontSize": 20
+        },
+        " and ",
+        {
+          "text": "sub",
+          "sub": true,
+          "fontSize": 20
+        },
+        " runs"
+      ],
+      "margin": [
+        0,
+        6,
+        0,
+        0
+      ]
+    },
+    {
+      "columns": [
+        {
+          "width": 90,
+          "text": "This column text uses noWrap so it never wraps at all",
+          "noWrap": true
+        },
+        {
+          "width": 90,
+          "text": "This column text wraps normally inside its column"
+        },
+        {
+          "width": "auto",
+          "text": "auto noWrap column text",
+          "noWrap": true
+        }
+      ],
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": "Supercalifragilisticexpialidocious-and-a-very-long-unbreakable-word-that-is-wider-than-the-column",
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ],
+      "fontSize": 18
+    },
+    {
+      "text": "Pneumonoultramicroscopicsilicovolcanoconiosis",
+      "fontSize": 40,
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "columns": [
+        {
+          "width": 80,
+          "text": "Thisisaverylongwordinanarrowcolumn then words"
+        },
+        {
+          "width": 80,
+          "text": "Unwrappedverylongwordinanarrowcolumn",
+          "noWrap": true
+        },
+        {
+          "width": 80,
+          "text": [
+            "abc",
+            {
+              "text": "defghijklmnopqrstuvwxyz0123456789",
+              "bold": true
+            }
+          ]
+        }
+      ],
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": "Right aligned superlongwordwithoutanybreakopportunityatallinsideofthisline",
+      "alignment": "right",
+      "fontSize": 16
+    },
+    {
+      "columns": [
+        {
+          "width": 120,
+          "text": "break-all splits text anywhere at all between characters",
+          "wordBreak": "break-all"
+        },
+        {
+          "width": 120,
+          "text": "normal breaking at spaces for comparison here"
+        }
+      ],
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": "Right aligned with trailing spaces    ",
+      "alignment": "right",
+      "preserveTrailingSpaces": true,
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": "Right aligned without preserving    ",
+      "alignment": "right"
+    },
+    {
+      "text": "    Leading spaces preserved",
+      "preserveLeadingSpaces": true
+    },
+    {
+      "text": "    Leading spaces trimmed"
+    },
+    {
+      "text": "A paragraph with a leading indent on its first line only, long enough to wrap onto a second and third line so the indent shows clearly.",
+      "leadingIndent": 30,
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": "Half transparent text",
+      "opacity": 0.5,
+      "fontSize": 16,
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": [
+        "Mixed ",
+        {
+          "text": "faded",
+          "opacity": 0.3
+        },
+        " and solid"
+      ],
+      "fontSize": 16
+    },
+    {
+      "style": "faint",
+      "text": "Opacity and sup from a style: x",
+      "margin": [
+        0,
+        8,
+        0,
+        0
+      ]
+    },
+    {
+      "text": [
+        "styled ",
+        {
+          "text": "n",
+          "style": "power"
+        }
+      ]
+    }
+  ],
+  "styles": {
+    "faint": {
+      "opacity": 0.4,
+      "italics": true
+    },
+    "power": {
+      "sup": true,
+      "bold": true
+    }
+  }
+}

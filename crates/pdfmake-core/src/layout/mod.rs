@@ -17,10 +17,11 @@ use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, Ima
 use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
-    Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration, Dimension,
-    DocumentDefinition, DynamicContent, ImageSource, Inheritable, InlineTableLayout, LinkTargets,
-    ListSeparator, ListType, PageBreak, PageBreakBefore, PageMargins, PageOrientation, PageSize,
-    PageSizeSpec, Style, StyleRef, UnbreakableOverflowPolicy,
+    Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration,
+    DecorationStyle, Dimension, DocumentDefinition, DynamicContent, ImageSource, Inheritable,
+    InlineTableLayout, LinkTargets, ListSeparator, ListType, PageBreak, PageBreakBefore,
+    PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
+    UnbreakableOverflowPolicy, Watermark, WatermarkSpec, WordBreak,
 };
 use crate::standard_fonts::StandardFont;
 
@@ -45,9 +46,61 @@ pub struct ResolvedStyle {
     pub line_height: f32,
     pub character_spacing: f32,
     pub decoration: Option<Decoration>,
+    pub decoration_style: Option<DecorationStyle>,
+    /// `None`: the text color.
+    pub decoration_color: Option<Color>,
+    pub decoration_thickness: Option<f32>,
     pub margin: PageMargins,
     /// Inherited link targets (pdfmake resolves `link*` through the whole style stack).
     pub links: Option<Rc<LinkTargets>>,
+    pub opacity: f32,
+    pub sup: bool,
+    pub sub: bool,
+    pub no_wrap: bool,
+    pub break_all: bool,
+    pub leading_indent: f32,
+    pub preserve_leading_spaces: bool,
+    pub preserve_trailing_spaces: bool,
+}
+
+/// Style properties shared by `Style` and `ContentObject` beyond the basic ones.
+macro_rules! apply_text_extras {
+    ($self:ident, $src:expr) => {{
+        let src = $src;
+        if let Some(v) = src.sup {
+            $self.sup = v;
+        }
+        if let Some(v) = src.sub {
+            $self.sub = v;
+        }
+        if let Some(v) = src.no_wrap {
+            $self.no_wrap = v;
+        }
+        if let Some(v) = src.word_break {
+            $self.break_all = v == WordBreak::BreakAll;
+        }
+        if let Some(v) = src.preserve_leading_spaces {
+            $self.preserve_leading_spaces = v;
+        }
+        if let Some(v) = src.preserve_trailing_spaces {
+            $self.preserve_trailing_spaces = v;
+        }
+        if let Some(v) = src.leading_indent {
+            $self.leading_indent = v;
+        }
+        if let Some(v) = src.opacity {
+            $self.opacity = v.clamp(0.0, 1.0);
+        }
+        if let Some(v) = src.decoration_style {
+            $self.decoration_style = Some(v);
+        }
+        if let Some(ref v) = src.decoration_color {
+            $self.decoration_color = v.color();
+        }
+        if let Some(v) = src.decoration_thickness {
+            $self.decoration_thickness = Some(v);
+        }
+    }};
 }
 
 const ZERO_MARGINS: PageMargins = PageMargins {
@@ -106,6 +159,32 @@ impl ResolvedStyle {
         ) {
             self.links = Some(links);
         }
+        apply_text_extras!(self, style);
+    }
+
+    /// The style a text run is measured and drawn with: `sup` / `sub` text is 58% of the
+    /// font size (pdfmake applies this to the resolved size, so it does not compound).
+    fn for_run(&self) -> std::borrow::Cow<'_, Self> {
+        if self.sup || self.sub {
+            let mut s = self.clone();
+            s.font_size *= 0.58;
+            std::borrow::Cow::Owned(s)
+        } else {
+            std::borrow::Cow::Borrowed(self)
+        }
+    }
+
+    /// pdfmake `offsetText`: how far `sup` / `sub` text moves from the baseline (down is
+    /// positive), for a run's (already reduced) font size.
+    fn baseline_shift(&self) -> f32 {
+        let mut shift = 0.0;
+        if self.sup {
+            shift -= self.font_size * 0.75;
+        }
+        if self.sub {
+            shift += self.font_size * 0.35;
+        }
+        shift
     }
 
     fn apply_object(&mut self, obj: &ContentObject, named_styles: Option<&HashMap<String, Style>>) {
@@ -167,6 +246,7 @@ impl ResolvedStyle {
         ) {
             self.links = Some(links);
         }
+        apply_text_extras!(self, obj);
     }
 }
 
@@ -190,6 +270,12 @@ pub struct PositionedSpan {
     pub color: Color,
     pub background: Option<Color>,
     pub decoration: Option<Decoration>,
+    pub decoration_style: DecorationStyle,
+    pub decoration_color: Color,
+    pub decoration_thickness: Option<f32>,
+    pub opacity: f32,
+    /// `sup` / `sub` offset of the glyphs from `y_baseline` (down is positive).
+    pub baseline_shift: f32,
 }
 
 /// A stroked line segment (top-down coordinates in PDF points).
@@ -201,6 +287,8 @@ pub struct PositionedLine {
     pub y2: f32,
     pub width: f32,
     pub color: Color,
+    /// `([dash, gap], phase)`.
+    pub dash: Option<([f32; 2], f32)>,
 }
 
 /// A filled rectangle; `y` is the top edge (top-down coordinates in PDF points).
@@ -270,6 +358,47 @@ pub enum PageItem {
     Destination(NamedDestination),
 }
 
+impl PageItem {
+    /// Moves the item down by `dy` (a table cell's `verticalAlignment`).
+    fn translate_y(&mut self, dy: f32) {
+        match self {
+            PageItem::Text(s) => s.y_baseline += dy,
+            PageItem::Line(l) => {
+                l.y1 += dy;
+                l.y2 += dy;
+            }
+            PageItem::Rect(r) => r.y += dy,
+            PageItem::Image(i) => {
+                i.y += dy;
+                if let Some(c) = i.clip.as_mut() {
+                    c[1] += dy;
+                }
+            }
+            PageItem::Ellipse(e) => e.cy += dy,
+            PageItem::Vector(v) => {
+                for op in &mut v.path {
+                    match op {
+                        PathOp::Move(_, y) | PathOp::Line(_, y) => *y += dy,
+                        PathOp::Cubic(_, y1, _, y2, _, y) => {
+                            *y1 += dy;
+                            *y2 += dy;
+                            *y += dy;
+                        }
+                        PathOp::Rect(_, y, _, _) => *y += dy,
+                        PathOp::Close => {}
+                    }
+                }
+                if let Some(Paint::LinearGradient { y1, y2, .. }) = v.fill.as_mut() {
+                    *y1 += dy;
+                    *y2 += dy;
+                }
+            }
+            PageItem::Link(l) => l.rect[1] += dy,
+            PageItem::Destination(d) => d.y += dy,
+        }
+    }
+}
+
 /// List marker waiting for the first line of its list item (pdfmake attaches markers
 /// to the first line laid out inside the item).
 #[derive(Debug, Clone)]
@@ -301,6 +430,16 @@ pub struct LaidOutPage {
     /// Lowest y at which flow left this page for the next one (pdfmake `pageBreak.prevY`);
     /// reset when a table row starts, so a split row's frame can end below its content.
     pub(crate) break_y: Option<f32>,
+    /// Drawn over everything else on the page.
+    pub watermark: Option<PositionedWatermark>,
+}
+
+/// A page watermark: `span` is placed unrotated (centered on the page) and drawn rotated
+/// by `angle` degrees (clockwise) around the page center.
+#[derive(Debug, Clone)]
+pub struct PositionedWatermark {
+    pub span: PositionedSpan,
+    pub angle: f32,
 }
 
 impl LaidOutPage {
@@ -312,6 +451,7 @@ impl LaidOutPage {
             items: Vec::new(),
             flow_top: margins.top,
             break_y: None,
+            watermark: None,
         }
     }
 
@@ -477,8 +617,19 @@ fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
         line_height: 1.0,
         character_spacing: 0.0,
         decoration: None,
+        decoration_style: None,
+        decoration_color: None,
+        decoration_thickness: None,
         margin: ZERO_MARGINS,
         links: None,
+        opacity: 1.0,
+        sup: false,
+        sub: false,
+        no_wrap: false,
+        break_all: false,
+        leading_indent: 0.0,
+        preserve_leading_spaces: false,
+        preserve_trailing_spaces: false,
     };
     if let Some(ref ds) = doc.default_style {
         base.apply_style(ds);
@@ -522,6 +673,35 @@ struct SectionSlots<'a> {
     header: Slot<'a>,
     footer: Slot<'a>,
     background: Slot<'a>,
+    watermark: MarkSlot<'a>,
+}
+
+/// Per-section watermark override (see [`Slot`]).
+#[derive(Clone, Copy, Default)]
+enum MarkSlot<'a> {
+    #[default]
+    Unset,
+    Off,
+    Set(&'a WatermarkSpec),
+}
+
+impl<'a> MarkSlot<'a> {
+    fn from_section(value: &'a Option<Option<WatermarkSpec>>, previous: Self) -> Self {
+        match value {
+            None => Self::Unset,
+            Some(None) => Self::Off,
+            Some(Some(w)) if w.is_inherit() => previous,
+            Some(Some(w)) => Self::Set(w),
+        }
+    }
+
+    fn or_document(self, doc: Option<&'a WatermarkSpec>) -> Option<&'a WatermarkSpec> {
+        match self {
+            Self::Unset => doc,
+            Self::Off => None,
+            Self::Set(w) => Some(w),
+        }
+    }
 }
 
 /// Applies a page orientation the way pdfmake does (only swaps when needed).
@@ -627,6 +807,7 @@ fn layout_body<'a>(
                 header: Slot::from_section(&props.header, previous.header),
                 footer: Slot::from_section(&props.footer, previous.footer),
                 background: Slot::from_section(&props.background, previous.background),
+                watermark: MarkSlot::from_section(&props.watermark, previous.watermark),
             });
 
             engine.set_geometry(size, margins);
@@ -684,6 +865,7 @@ fn add_dynamic_content<'a>(
     pages: &mut [LaidOutPage],
 ) -> Result<(), PdfMakeError> {
     let count = pages.len();
+    let mut mark_engine: Option<LayoutEngine<'a>> = None;
     for (i, page) in pages.iter_mut().enumerate() {
         let (size, margins) = (page.size, page.margins);
         let slots = sections.get(page.section).copied().unwrap_or_default();
@@ -714,6 +896,21 @@ fn add_dynamic_content<'a>(
         if let Some(f) = footer {
             let items = ctx.layout(f, DynamicKind::Footer, size.height - margins.bottom)?;
             page.items.extend(items);
+        }
+        let mark = slots.watermark.or_document(doc.watermark.as_ref());
+        if let Some(w) = mark.and_then(WatermarkSpec::options) {
+            let engine = mark_engine.get_or_insert_with(|| {
+                LayoutEngine::new(
+                    fonts,
+                    vfs,
+                    doc.styles.as_ref(),
+                    UnbreakableOverflowPolicy::AllowBreak,
+                    opts,
+                    size,
+                    margins,
+                )
+            });
+            page.watermark = Some(engine.watermark(&w, base, size)?);
         }
     }
     Ok(())
@@ -822,6 +1019,7 @@ struct NodeRecord {
 const LINE_WIDTH_EPSILON: f32 = 1e-3;
 
 /// A pdfmake inline: one UAX #14 segment (a word with its trailing spaces) of a text run.
+#[derive(Clone)]
 struct InlineWord {
     run: usize,
     /// Byte range in the run's text.
@@ -1336,7 +1534,7 @@ impl<'a> LayoutEngine<'a> {
         } else if let Some(ref items) = obj.ol {
             self.layout_list(obj, items, true, &style)?;
         } else if let Some(ref table) = obj.table {
-            self.layout_table(table, obj.layout.as_ref(), &style)?;
+            self.layout_table(table, obj.layout.as_ref(), &style, obj.table_alignment)?;
         } else if obj.image.is_some() || obj.svg.is_some() {
             self.layout_image(obj, &style)?;
         } else if let Some(ref vectors) = obj.canvas {
@@ -1437,8 +1635,8 @@ impl<'a> LayoutEngine<'a> {
         style: &ResolvedStyle,
     ) -> Result<(f32, f32), PdfMakeError> {
         match node {
-            ContentNode::Text(s) => self.text_min_max(&[(s.clone(), style.clone())]),
-            ContentNode::Number(n) => self.text_min_max(&[(n.to_string(), style.clone())]),
+            ContentNode::Text(s) => self.text_min_max(&[(s.clone(), style.clone())], style),
+            ContentNode::Number(n) => self.text_min_max(&[(n.to_string(), style.clone())], style),
             ContentNode::Array(items) => {
                 let mut out = (0.0f32, 0.0f32);
                 for item in items {
@@ -1458,7 +1656,7 @@ impl<'a> LayoutEngine<'a> {
                 let (mn, mx) = if let Some(ref t) = obj.text {
                     let mut runs = Vec::new();
                     self.collect_inline_runs(t, &s, &mut runs);
-                    self.text_min_max(&runs)?
+                    self.text_min_max(&runs, &s)?
                 } else if let Some(ref stack) = obj.stack {
                     let mut out = (0.0f32, 0.0f32);
                     for child in stack {
@@ -1610,7 +1808,19 @@ impl<'a> LayoutEngine<'a> {
     /// pdfmake `TextInlines.buildInlines` min/max: min = widest inline without its leading and
     /// trailing spaces; max = widest explicit line without its first leading and last trailing
     /// spaces. Uses the same inlines (and word cache) as [`Self::layout_inline_runs`].
-    fn text_min_max(&self, runs: &[(String, ResolvedStyle)]) -> Result<(f32, f32), PdfMakeError> {
+    fn text_min_max(
+        &self,
+        runs: &[(String, ResolvedStyle)],
+        node_style: &ResolvedStyle,
+    ) -> Result<(f32, f32), PdfMakeError> {
+        let sized;
+        let runs = match sized_runs(runs) {
+            Some(r) => {
+                sized = r;
+                &sized[..]
+            }
+            None => runs,
+        };
         let fonts = runs
             .iter()
             .map(|(_, s)| self.font_for(s))
@@ -1629,6 +1839,10 @@ impl<'a> LayoutEngine<'a> {
                 }
                 InlineItem::Break(_) => line = None,
             }
+        }
+        // pdfmake: a `noWrap` text node is as wide as its widest line.
+        if node_style.no_wrap {
+            min_w = max_w;
         }
         Ok((min_w, max_w.max(min_w)))
     }
@@ -1789,6 +2003,11 @@ impl<'a> LayoutEngine<'a> {
                         color,
                         background: None,
                         decoration: None,
+                        decoration_style: DecorationStyle::Solid,
+                        decoration_color: color,
+                        decoration_thickness: None,
+                        opacity: 1.0,
+                        baseline_shift: 0.0,
                     }));
                 }
             }
@@ -1850,13 +2069,27 @@ impl<'a> LayoutEngine<'a> {
         let width_of =
             |text: &str, run: usize| self.shaped_run(text, &runs[run].1, &fonts[run]).width;
         let mut items: Vec<InlineItem> = Vec::new();
-        for (ri, (text, _)) in runs.iter().enumerate() {
+        for (ri, (text, style)) in runs.iter().enumerate() {
             let mut base = 0;
             for (pi, piece) in text.split('\n').enumerate() {
                 if pi > 0 {
                     items.push(InlineItem::Break(ri));
                 }
-                for r in shaping::segment_ranges(piece) {
+                // pdfmake `splitWords`: `noWrap` text is one inline, `break-all` text one
+                // inline per character, other text one per UAX #14 segment.
+                let ranges: Vec<std::ops::Range<usize>> = if style.no_wrap {
+                    std::iter::once(0..piece.len())
+                        .filter(|r| !r.is_empty())
+                        .collect()
+                } else if style.break_all {
+                    piece
+                        .char_indices()
+                        .map(|(i, c)| i..i + c.len_utf8())
+                        .collect()
+                } else {
+                    shaping::segment_ranges(piece).collect()
+                };
+                for r in ranges {
                     let seg = &piece[r.clone()];
                     let core = seg.trim_end_matches([' ', '\t', '\r']);
                     let rest = seg.trim_start_matches([' ', '\t']);
@@ -1864,12 +2097,12 @@ impl<'a> LayoutEngine<'a> {
                         run: ri,
                         range: base + r.start..base + r.end,
                         width: width_of(seg, ri),
-                        trailing: if core.len() < seg.len() {
+                        trailing: if core.len() < seg.len() && !style.preserve_trailing_spaces {
                             width_of(&seg[core.len()..], ri)
                         } else {
                             0.0
                         },
-                        leading: if rest.len() < seg.len() {
+                        leading: if rest.len() < seg.len() && !style.preserve_leading_spaces {
                             width_of(&seg[..seg.len() - rest.len()], ri)
                         } else {
                             0.0
@@ -1878,6 +2111,14 @@ impl<'a> LayoutEngine<'a> {
                     }));
                 }
                 base += piece.len() + 1;
+            }
+        }
+        // pdfmake `leadingIndent`: the first inline of the text starts further right.
+        if let Some((_, first)) = runs.first() {
+            if first.leading_indent != 0.0 {
+                if let Some(InlineItem::Word(w)) = items.first_mut() {
+                    w.leading -= first.leading_indent;
+                }
             }
         }
         // pdfmake `noNewLine`: no break opportunity between the last word of a run and the
@@ -1912,6 +2153,14 @@ impl<'a> LayoutEngine<'a> {
         if runs.is_empty() {
             return Ok(());
         }
+        let sized;
+        let runs = match sized_runs(runs) {
+            Some(r) => {
+                sized = r;
+                &sized[..]
+            }
+            None => runs,
+        };
         let fonts = runs
             .iter()
             .map(|(_, s)| self.font_for(s))
@@ -1922,15 +2171,17 @@ impl<'a> LayoutEngine<'a> {
             .collect::<Result<Vec<_>, _>>()?;
 
         // 1. Inlines and forced line ends.
-        let items = self.inline_items(runs, &fonts);
+        let mut items = self.inline_items(runs, &fonts);
 
         // 2. Line breaking.
         let max_width = self.area_width;
         let mut lines: Vec<InlineLine> = Vec::new();
         let mut cur: Vec<usize> = Vec::new();
         let (mut cur_w, mut leading_cut, mut force_continue) = (0.0f32, 0.0f32, false);
-        for (i, item) in items.iter().enumerate() {
-            match item {
+        let mut last_trailing = 0.0f32;
+        let mut i = 0;
+        while i < items.len() {
+            match &items[i] {
                 InlineItem::Break(run) => {
                     lines.push(InlineLine {
                         words: std::mem::take(&mut cur),
@@ -1962,15 +2213,31 @@ impl<'a> LayoutEngine<'a> {
                             blank_run: w.run,
                         });
                         cur_w = 0.0;
+                        // The inline starts the next line.
+                        continue;
                     }
+                    // pdfmake hard wrap against the width left on the line (all of it on an
+                    // empty line; an inline glued to the previous one may get less).
+                    let used = if cur.is_empty() {
+                        0.0
+                    } else {
+                        cur_w - leading_cut - last_trailing
+                    };
+                    let hard = self.hard_wrap(runs, &fonts, &mut items, i, max_width - used);
+                    let InlineItem::Word(w) = &items[i] else {
+                        unreachable!("hard_wrap keeps the word")
+                    };
                     if cur.is_empty() {
                         leading_cut = w.leading;
                     }
                     cur.push(i);
                     cur_w += w.width;
-                    force_continue = w.glue;
+                    last_trailing = w.trailing;
+                    // pdfmake: `isForceContinue = inline.noNewLine && !isHardWrap`.
+                    force_continue = w.glue && !hard;
                 }
             }
+            i += 1;
         }
         if !cur.is_empty() {
             lines.push(InlineLine {
@@ -2026,7 +2293,7 @@ impl<'a> LayoutEngine<'a> {
             } else {
                 0.0
             };
-            let shift = |i: usize| if gap_after[i] { extra } else { 0.0 };
+            let gap = |i: usize| if gap_after[i] { extra } else { 0.0 };
             let x0 = match para_style.alignment {
                 Alignment::Left | Alignment::Justify => self.area_left,
                 Alignment::Center => self.area_left + ((self.area_width - line_w) * 0.5).max(0.0),
@@ -2050,6 +2317,7 @@ impl<'a> LayoutEngine<'a> {
                 let (text, style) = &runs[run];
                 let font = &fonts[run];
                 let (run_height, run_ascender) = metrics[run];
+                let shift = style.baseline_shift();
                 if k == 0 {
                     // pdfmake: the node's first line is its `id` destination, at the top of
                     // the line's first inline.
@@ -2057,11 +2325,11 @@ impl<'a> LayoutEngine<'a> {
                         self.push_item(PageItem::Destination(NamedDestination {
                             name: name.to_string(),
                             x,
-                            y: y_baseline - run_ascender,
+                            y: y_baseline + shift - run_ascender,
                         }));
                     }
                 }
-                let span_end = end - 1 == last;
+                let span_end = end - 1 == last && !style.preserve_trailing_spaces;
                 let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
                 if span_end {
                     span_text = span_text.trim_end_matches([' ', '\t', '\r']);
@@ -2081,13 +2349,13 @@ impl<'a> LayoutEngine<'a> {
                         let start = glyphs.len();
                         glyphs.extend_from_slice(&shaped.glyphs);
                         width += shaped.width;
-                        let gap = shift(k + j);
-                        if gap > 0.0 {
+                        let extra = gap(k + j);
+                        if extra > 0.0 {
                             // Justification: widen the gap after this inline.
                             if let Some(g) = glyphs[start..].last_mut() {
-                                g.x_advance += gap;
+                                g.x_advance += extra;
                             }
-                            width += gap;
+                            width += extra;
                         }
                     }
                     (glyphs, width)
@@ -2108,15 +2376,20 @@ impl<'a> LayoutEngine<'a> {
                     color: style.color,
                     background: style.background,
                     decoration: style.decoration,
+                    decoration_style: style.decoration_style.unwrap_or(DecorationStyle::Solid),
+                    decoration_color: style.decoration_color.unwrap_or(style.color),
+                    decoration_thickness: style.decoration_thickness,
+                    opacity: style.opacity,
+                    baseline_shift: shift,
                 }));
-                let advance = (k..end).map(|i| words[i].width + shift(i)).sum::<f32>();
+                let advance = (k..end).map(|i| words[i].width + gap(i)).sum::<f32>();
                 if let Some(ref targets) = style.links {
                     // pdfkit: from the top of the inline, as tall as the font's line height
                     // without the `lineHeight` factor, and as wide as the inline text including
                     // a trailing space (also at the end of a line).
                     let font_height = run_height / style.line_height.max(f32::EPSILON);
                     self.push_link(
-                        [x, y_baseline - run_ascender, advance, font_height],
+                        [x, y_baseline + shift - run_ascender, advance, font_height],
                         targets.clone(),
                     );
                 }
@@ -2126,6 +2399,142 @@ impl<'a> LayoutEngine<'a> {
             self.cursor_y += line_h;
         }
         Ok(())
+    }
+
+    /// pdfmake `addWatermark`: the text centered on the page, rotated by `angle` (default: the
+    /// page diagonal), at the biggest font size whose rotated box fits the page unless a size
+    /// is given. Only `font`, `bold` and `italics` style the text.
+    fn watermark(
+        &self,
+        w: &Watermark,
+        base: &ResolvedStyle,
+        size: PageSize,
+    ) -> Result<PositionedWatermark, PdfMakeError> {
+        let text = w.text.as_deref().unwrap_or_default();
+        let mut style = base.clone();
+        style.font = w.font.clone().unwrap_or_else(|| base.font.clone());
+        style.bold = w.bold.unwrap_or(false);
+        style.italics = w.italics.unwrap_or(false);
+        style.character_spacing = 0.0;
+        style.line_height = 1.0;
+        let font = self.font_for(&style)?;
+        let angle = w.angle.unwrap_or_else(|| {
+            -((size.height as f64).atan2(size.width as f64).to_degrees() as f32)
+        });
+        let rad = angle as f64 * std::f64::consts::PI / -180.0;
+        let (sin, cos) = (rad.sin().abs(), rad.cos().abs());
+        let mut measure = |font_size: f64| {
+            style.font_size = font_size as f32;
+            let width = self.shaped_run(text, &style, &font).width as f64;
+            let height = font.metrics.line_height_pt(style.font_size, 1.0) as f64;
+            (width, height)
+        };
+        let font_size = match w.font_size {
+            Some(Dimension::Fixed(v)) if v != 0.0 => v as f64,
+            _ => {
+                let (pw, ph) = (size.width as f64, size.height as f64);
+                let (mut a, mut b) = (0.0f64, 1000.0f64);
+                let mut c = (a + b) / 2.0;
+                while (a - b).abs() > 1.0 {
+                    let (tw, th) = measure(c);
+                    let (rw, rh) = (th * sin + tw * cos, tw * sin + th * cos);
+                    if rw > pw || (rw < pw && rh > ph) {
+                        b = c;
+                    } else if rw < pw {
+                        a = c;
+                    } else {
+                        break;
+                    }
+                    c = (a + b) / 2.0;
+                }
+                c
+            }
+        };
+        let (width, height) = measure(font_size);
+        let shaped = self.shaped_run(text, &style, &font);
+        let ascender = font.metrics.ascender_pt(style.font_size);
+        let top = size.height / 2.0 - height as f32 / 2.0;
+        let color = w
+            .color
+            .as_ref()
+            .and_then(ColorSpec::color)
+            .unwrap_or(Color::BLACK);
+        Ok(PositionedWatermark {
+            span: PositionedSpan {
+                x: size.width / 2.0 - width as f32 / 2.0,
+                y_baseline: top + ascender,
+                width: width as f32,
+                height: height as f32,
+                ascender,
+                run_height: height as f32,
+                run_ascender: ascender,
+                text: text.to_string(),
+                shaped: shaped.glyphs.clone(),
+                font_name: style.font.clone(),
+                font_style: style.font_style(),
+                font_size: style.font_size,
+                color,
+                background: None,
+                decoration: None,
+                decoration_style: DecorationStyle::Solid,
+                decoration_color: color,
+                decoration_thickness: None,
+                opacity: w.opacity.unwrap_or(0.6).clamp(0.0, 1.0),
+                baseline_shift: 0.0,
+            },
+            angle,
+        })
+    }
+
+    /// pdfmake 0.3 hard wrap: an inline wider than the (empty) line is split after the most
+    /// characters that fit, unless it is `noWrap`. Both parts keep the inline's space cuts and
+    /// the second keeps its `noNewLine` glue, as pdfmake's `cloneInline` does.
+    fn hard_wrap(
+        &self,
+        runs: &[(String, ResolvedStyle)],
+        fonts: &[Rc<CachedFont<'a>>],
+        items: &mut Vec<InlineItem>,
+        i: usize,
+        max_width: f32,
+    ) -> bool {
+        let InlineItem::Word(w) = &items[i] else {
+            return false;
+        };
+        let (text, style) = &runs[w.run];
+        if style.no_wrap || w.width <= max_width + LINE_WIDTH_EPSILON {
+            return false;
+        }
+        let seg = &text[w.range.clone()];
+        let starts: Vec<usize> = seg.char_indices().map(|(b, _)| b).collect();
+        if starts.len() < 2 {
+            return false;
+        }
+        let end_of = |n: usize| starts.get(n).copied().unwrap_or(seg.len());
+        let width_of = |t: &str| self.shaped_run(t, style, &fonts[w.run]).width;
+        let (mut lo, mut hi, mut fit) = (1, starts.len(), 1);
+        while lo <= hi {
+            let mid = (lo + hi) / 2;
+            if width_of(&seg[..end_of(mid)]) <= max_width + LINE_WIDTH_EPSILON {
+                fit = mid;
+                lo = mid + 1;
+            } else {
+                hi = mid - 1;
+            }
+        }
+        if fit >= starts.len() {
+            return false;
+        }
+        let split = w.range.start + end_of(fit);
+        let mut first = w.clone();
+        let mut second = w.clone();
+        first.range = w.range.start..split;
+        first.width = width_of(&text[first.range.clone()]);
+        first.glue = false;
+        second.range = split..w.range.end;
+        second.width = width_of(&text[second.range.clone()]);
+        items[i] = InlineItem::Word(first);
+        items.insert(i + 1, InlineItem::Word(second));
+        true
     }
 
     /// The font for `style` (see [`FontRegistry::resolve`]). Faces are parsed once per engine.
@@ -2285,6 +2694,15 @@ impl<'a> LayoutEngine<'a> {
     fn layout_text(&mut self, text: &str, style: &ResolvedStyle) -> Result<(), PdfMakeError> {
         self.layout_inline_runs(&[(text.to_string(), style.clone())], style, true)
     }
+}
+
+/// `runs` with `sup` / `sub` font sizes applied (`None`: no run needs it).
+fn sized_runs(runs: &[(String, ResolvedStyle)]) -> Option<Vec<(String, ResolvedStyle)>> {
+    runs.iter().any(|(_, s)| s.sup || s.sub).then(|| {
+        runs.iter()
+            .map(|(t, s)| (t.clone(), s.for_run().into_owned()))
+            .collect()
+    })
 }
 
 fn fixed_dimension(d: &Option<Dimension>) -> Option<f32> {

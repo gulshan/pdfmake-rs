@@ -3,12 +3,17 @@
 
 use std::rc::Rc;
 
+use super::canvas::dash_pattern;
 use super::{LayoutEngine, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
 use crate::callbacks::{CallbackResolver, TableNodeInfo};
 use crate::model::{
-    CallbackId, Color, ColorSpec, ContentNode, ContentObject, Dimension, InlineTableLayout,
-    LayoutColor, LayoutNumber, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
+    Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Dimension,
+    InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineStyle, TableDefinition,
+    TableHeights, TableLayoutSpec, TableWidths, VerticalAlignment,
 };
+
+/// A line's dash pattern, `([dash, gap], phase)`.
+type Dash = Option<([f32; 2], f32)>;
 use crate::table_layouts::{builtin_table_layout, TableLayout, DEFAULT_TABLE_LAYOUT};
 use crate::PdfMakeError;
 
@@ -65,6 +70,38 @@ impl TableStyler<'_> {
                 .as_deref()
                 .and_then(Color::parse)),
             Some(LayoutColor::Fn(f)) => Ok(f(idx, node, col)),
+        }
+    }
+
+    fn line_style(
+        &self,
+        v: Option<&LayoutLineStyle>,
+        idx: usize,
+        node: &TableNodeInfo,
+    ) -> Res<Dash> {
+        let style = match v {
+            None | Some(LayoutLineStyle::Static(None)) => None,
+            Some(LayoutLineStyle::Static(Some(s))) => Some(*s),
+            Some(LayoutLineStyle::Callback(cb)) => {
+                self.callbacks
+                    .resolve_table_line_style(CallbackId(cb.cb_id), idx, node)?
+            }
+            Some(LayoutLineStyle::Fn(f)) => f(idx, node),
+        };
+        Ok(dash_of(style))
+    }
+
+    fn h_line_style(&self, i: usize, node: &TableNodeInfo) -> Res<Dash> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(dash_of(l.h_line_style(i, node))),
+            LayoutRef::Inline(s) => self.line_style(s.h_line_style.as_ref(), i, node),
+        }
+    }
+
+    fn v_line_style(&self, i: usize, node: &TableNodeInfo) -> Res<Dash> {
+        match self.layout {
+            LayoutRef::Native(l) => Ok(dash_of(l.v_line_style(i, node))),
+            LayoutRef::Inline(s) => self.line_style(s.v_line_style.as_ref(), i, node),
         }
     }
 
@@ -148,6 +185,10 @@ impl TableStyler<'_> {
             LayoutRef::Inline(s) => s.default_border.unwrap_or(true),
         }
     }
+}
+
+fn dash_of(style: Option<LineStyle>) -> Dash {
+    style.and_then(|s| s.dash).as_ref().and_then(dash_pattern)
 }
 
 /// A non-placeholder cell (top-left corner of its span).
@@ -378,6 +419,8 @@ pub(super) struct TableCtx<'a> {
     pb: Vec<f32>,
     h_colors: Vec<Option<Color>>,
     v_colors: Vec<Option<Color>>,
+    h_dash: Vec<Dash>,
+    v_dash: Vec<Dash>,
     min_heights: Vec<f32>,
 }
 
@@ -539,6 +582,7 @@ impl<'a> LayoutEngine<'a> {
         table: &'a TableDefinition,
         spec: Option<&'a TableLayoutSpec>,
         style: &ResolvedStyle,
+        alignment: Option<Alignment>,
     ) -> Res<()> {
         let prep = self.prepare_table(table, spec, style)?;
         let (rows, cols) = (prep.grid.rows, prep.grid.cols);
@@ -563,8 +607,19 @@ impl<'a> LayoutEngine<'a> {
         node.widths = widths.clone();
         let styler = prep.styler;
 
+        // pdfmake `tableAlignment`: a narrower table moves right by part of the free width.
+        let table_width = prep.vlw.iter().sum::<f32>()
+            + prep.pl.iter().sum::<f32>()
+            + prep.pr.iter().sum::<f32>()
+            + widths.iter().sum::<f32>();
+        let free = (self.area_width - table_width).max(0.0);
+        let align_offset = match alignment {
+            Some(Alignment::Center) => free / 2.0,
+            Some(Alignment::Right) => free,
+            _ => 0.0,
+        };
         let mut col_x = Vec::with_capacity(cols + 1);
-        let mut x = self.area_left;
+        let mut x = self.area_left + align_offset;
         col_x.push(x);
         for c in 0..cols {
             x += prep.vlw[c] + prep.pl[c] + widths[c] + prep.pr[c];
@@ -576,6 +631,8 @@ impl<'a> LayoutEngine<'a> {
         let pb = collect(0..rows, |i| styler.padding_bottom(i, &node))?;
         let h_colors = collect(0..rows + 1, |i| styler.h_line_color(i, &node))?;
         let v_colors = collect(0..cols + 1, |i| styler.v_line_color(i, &node))?;
+        let h_dash = collect(0..rows + 1, |i| styler.h_line_style(i, &node))?;
+        let v_dash = collect(0..cols + 1, |i| styler.v_line_style(i, &node))?;
         let min_heights = match &table.heights {
             None => vec![0.0; rows],
             Some(TableHeights::Uniform(h)) => vec![*h; rows],
@@ -630,6 +687,8 @@ impl<'a> LayoutEngine<'a> {
             pb,
             h_colors,
             v_colors,
+            h_dash,
+            v_dash,
             min_heights,
         });
 
@@ -729,6 +788,8 @@ impl<'a> LayoutEngine<'a> {
         };
         self.row_break_offset += ctx.pt[r] + top_line_w;
         let mut end = (start_page, content_top);
+        // Cells to move down: (factor of the free height, item range on `start_page`, height).
+        let mut aligned: Vec<(f32, std::ops::Range<usize>, f32)> = Vec::new();
 
         for &ai in &ctx.grid.row_anchors[r] {
             let a = &ctx.grid.anchors[ai];
@@ -739,6 +800,7 @@ impl<'a> LayoutEngine<'a> {
             self.area_left = left;
             self.area_width = (right - left).max(1.0);
             let cell_style = ctx.col_styles[a.col].as_ref().unwrap_or(&ctx.style);
+            let items_before = self.pages[start_page].items.len();
             let laid = self.layout_node(a.node, cell_style);
             if laid.is_err() {
                 self.reserved_bottom = saved_reserved;
@@ -746,6 +808,19 @@ impl<'a> LayoutEngine<'a> {
             }
             laid?;
             let cell_end = (self.current_page, self.cursor_y);
+            let factor = match a.obj.and_then(|o| o.vertical_alignment) {
+                Some(VerticalAlignment::Middle) => 0.5,
+                Some(VerticalAlignment::Bottom) => 1.0,
+                _ => 0.0,
+            };
+            // pdfmake moves a cell's content only when it stays on one page.
+            if factor > 0.0 && a.row_span == 1 && cell_end.0 == start_page {
+                aligned.push((
+                    factor,
+                    items_before..self.pages[start_page].items.len(),
+                    cell_end.1 - content_top,
+                ));
+            }
             if a.row_span > 1 {
                 spans.push(ActiveSpan {
                     anchor: ai,
@@ -773,6 +848,18 @@ impl<'a> LayoutEngine<'a> {
             let sb = (s.content_end.0, s.content_end.1 + ctx.pb[r]);
             if later(sb, bottom) {
                 bottom = sb;
+            }
+        }
+        // pdfmake `verticalAlignment`: within the row's height (without its paddings).
+        if bottom.0 == start_page {
+            let row_h = bottom.1 - ctx.pb[r] - content_top;
+            for (factor, range, h) in aligned {
+                let dy = (row_h - h) * factor;
+                if dy > 0.0 {
+                    for item in &mut self.pages[start_page].items[range] {
+                        item.translate_y(dy);
+                    }
+                }
             }
         }
         self.current_page = bottom.0;
@@ -936,27 +1023,31 @@ impl<'a> LayoutEngine<'a> {
             let last = i + 1 == n;
             let v_bottom = if last { y1 + wb } else { y1 };
             let items = &mut self.pages[p].items;
-            let mut line = |x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color| {
-                items.push(PageItem::Line(PositionedLine {
-                    x1,
-                    y1,
-                    x2,
-                    y2,
-                    width,
-                    color,
-                }));
-            };
+            let mut line =
+                |x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color, dash: Dash| {
+                    items.push(PageItem::Line(PositionedLine {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        width,
+                        color,
+                        dash,
+                    }));
+                };
+            let (dt, db) = (ctx.h_dash[top_line], ctx.h_dash[r_end]);
+            let (dl, dr) = (ctx.v_dash[a.col], ctx.v_dash[c_end]);
             if let Some(c) = ct {
-                line(x0, y0 + wt / 2.0, x1 + wr, y0 + wt / 2.0, wt, c);
+                line(x0, y0 + wt / 2.0, x1 + wr, y0 + wt / 2.0, wt, c, dt);
             }
             if let Some(c) = cb {
-                line(x0, y1 + wb / 2.0, x1 + wr, y1 + wb / 2.0, wb, c);
+                line(x0, y1 + wb / 2.0, x1 + wr, y1 + wb / 2.0, wb, c, db);
             }
             if let Some(c) = cl {
-                line(x0 + wl / 2.0, y0, x0 + wl / 2.0, v_bottom, wl, c);
+                line(x0 + wl / 2.0, y0, x0 + wl / 2.0, v_bottom, wl, c, dl);
             }
             if let Some(c) = cr {
-                line(x1 + wr / 2.0, y0, x1 + wr / 2.0, v_bottom, wr, c);
+                line(x1 + wr / 2.0, y0, x1 + wr / 2.0, v_bottom, wr, c, dr);
             }
         }
         Ok(())

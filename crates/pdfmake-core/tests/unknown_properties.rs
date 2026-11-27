@@ -22,9 +22,7 @@ fn reports_paths_of_unknown_properties() {
             "content[1].linkToFile",
             "content[2].stack[0].qr",
             "content[2].stack[1].colour",
-            "content[3].table.body[0][0].verticalAlignment",
             "styles.header.fontSze",
-            "watermark",
         ]
     );
 }

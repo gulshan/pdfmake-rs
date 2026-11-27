@@ -2,8 +2,17 @@
 //! paths pdfkit draws for each vector type (`rect`, `ellipse`, `line`, `polyline`, `path`).
 
 use crate::model::{
-    CanvasColor, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap, LineJoin,
+    CanvasColor, CanvasDash, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap,
+    LineJoin,
 };
+
+/// pdfkit `dash(length, { space: space || length, phase })` as `([dash, gap], phase)`;
+/// `None` for a dash pdfkit cannot draw.
+pub fn dash_pattern(d: &CanvasDash) -> Option<([f32; 2], f32)> {
+    let space = d.space.filter(|s| *s != 0.0).unwrap_or(d.length);
+    let valid = |n: f32| n.is_finite() && n > 0.0;
+    (valid(d.length) && valid(space)).then_some(([d.length, space], d.phase.unwrap_or(0.0)))
+}
 
 /// One path segment, top-down page coordinates in PDF points.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -173,11 +182,7 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
         (None, c) => Some(c.map_or(Color::BLACK, color)),
     };
     let opacity = |o: Option<f32>| o.map_or(1.0, |o| o.clamp(0.0, 1.0));
-    let dash = v.dash.and_then(|d| {
-        let space = d.space.filter(|s| *s != 0.0).unwrap_or(d.length);
-        let valid = |n: f32| n.is_finite() && n > 0.0;
-        (valid(d.length) && valid(space)).then_some(([d.length, space], d.phase.unwrap_or(0.0)))
-    });
+    let dash = v.dash.as_ref().and_then(dash_pattern);
     Some(PositionedVector {
         path,
         fill,

@@ -1,0 +1,41 @@
+{
+  "content": [
+    {
+      "table": {
+        "widths": [80, 80, 80, "*"],
+        "body": [
+          [
+            { "text": "top" },
+            { "text": "middle", "verticalAlignment": "middle", "fillColor": "#eeeeee" },
+            { "text": "bottom", "verticalAlignment": "bottom" },
+            { "text": "A tall cell with enough text to wrap over several lines and make this row much taller than the others in it." }
+          ],
+          [
+            { "stack": ["two", "lines"], "verticalAlignment": "bottom" },
+            { "text": "mid", "verticalAlignment": "middle", "margin": [0, 4, 0, 4] },
+            "plain",
+            { "text": "Short", "fontSize": 24 }
+          ]
+        ]
+      }
+    },
+    {
+      "table": {
+        "heights": 40,
+        "body": [[{ "text": "fixed height middle", "verticalAlignment": "middle" }, { "text": "bottom", "verticalAlignment": "bottom" }]]
+      },
+      "margin": [0, 10, 0, 0]
+    },
+    { "text": "Centered table:", "margin": [0, 10, 0, 4] },
+    { "tableAlignment": "center", "table": { "body": [["A", "centered"], ["small", "table"]] } },
+    { "text": "Right aligned table:", "margin": [0, 10, 0, 4] },
+    { "tableAlignment": "right", "table": { "widths": [60, "auto"], "body": [["right", "aligned"]] }, "layout": "lightHorizontalLines" },
+    {
+      "columns": [
+        { "width": 200, "stack": [{ "tableAlignment": "center", "table": { "body": [["in", "column"]] } }] },
+        { "width": "*", "text": "beside" }
+      ],
+      "margin": [0, 10, 0, 0]
+    }
+  ]
+}

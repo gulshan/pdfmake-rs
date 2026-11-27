@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 use crate::callbacks::TableNodeInfo;
-use crate::model::Color;
+use crate::model::{Color, LineStyle};
 
 /// Custom or built-in table border, padding, and fill styling.
 ///
@@ -41,6 +41,14 @@ pub trait TableLayout: Send + Sync {
     }
     fn default_border(&self) -> bool {
         true
+    }
+    /// `hLineStyle`: `None` draws a solid line.
+    fn h_line_style(&self, _row_idx: usize, _node: &TableNodeInfo) -> Option<LineStyle> {
+        None
+    }
+    /// `vLineStyle`: `None` draws a solid line.
+    fn v_line_style(&self, _col_idx: usize, _node: &TableNodeInfo) -> Option<LineStyle> {
+        None
     }
 }
 

@@ -5,11 +5,8 @@
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
  * The engine accepts but does not render yet: `linkToFile`, `absolutePosition`/`relativePosition`,
- * table of contents and outlines, page/text references, QR codes, attachments,
- * watermarks, patterns, `sup`/`sub`, `noWrap`, `wordBreak`, `fontFeatures`,
- * `decorationStyle`/`decorationColor`/`decorationThickness`, `preserveTrailingSpaces`, table
- * cell `verticalAlignment` and overlays, `tableAlignment`, `snakingColumns` and table line
- * styles.
+ * table of contents and outlines, page/text references, QR codes, attachments, patterns,
+ * `fontFeatures`, table cell overlays and `snakingColumns`.
  */
 
 // ---------------------------------------------------------------- basic values

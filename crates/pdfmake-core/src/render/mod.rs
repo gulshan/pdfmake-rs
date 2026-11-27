@@ -13,7 +13,7 @@ use crate::callbacks::CallbackResolver;
 use crate::fonts::{FontMetrics, FontRegistry, FontSource, FontStyle};
 use crate::images::{ImageData, ImagePixels};
 use crate::layout::{LaidOutPage, LayoutResult, PageItem, Paint, PathOp, PositionedSpan};
-use crate::model::{Decoration, DocumentDefinition};
+use crate::model::{Decoration, DecorationStyle, DocumentDefinition};
 use crate::standard_fonts::StandardFont;
 use crate::vfs::VirtualFileSystem;
 use crate::{Color, CreatePdfOptions, PdfMakeError};
@@ -63,6 +63,45 @@ impl pdf_writer::Primitive for RawOperand<'_> {
     fn write(self, buf: &mut Vec<u8>) {
         buf.extend_from_slice(self.0);
     }
+}
+
+/// Builds the `TJ` array of `span`'s glyphs in `tj`: hex glyph runs (2 bytes per code for
+/// standard fonts, 4 per CID for embedded ones: pdf-writer's literal strings escape the 0x00
+/// high bytes of small CIDs as `\000`), with adjustments wherever the shaped advance
+/// (kerning, character spacing, justification) differs from the glyph's default width.
+fn write_tj(tj: &mut Vec<u8>, span: &PositionedSpan, kind: &FontKind) {
+    tj.clear();
+    tj.push(b'[');
+    let mut open = false;
+    for g in &span.shaped {
+        if !open {
+            tj.push(b'<');
+            open = true;
+        }
+        let default = match kind {
+            FontKind::Standard(font) => {
+                push_hex_u8(tj, g.gid as u8);
+                font.width(g.gid as u8) as f32 * span.font_size / 1000.0
+            }
+            FontKind::Embedded(font) => {
+                let gid = g.gid as usize;
+                push_hex_u16(tj, font.cids.get(gid).copied().unwrap_or(g.gid));
+                font.advances.get(gid).copied().unwrap_or(0) as f32 * span.font_size
+                    / font.metrics.units_per_em.max(1) as f32
+            }
+        };
+        let adjust = tj_adjust(default, g.x_advance, span.font_size);
+        if adjust.abs() > 0.01 {
+            tj.extend_from_slice(b"> ");
+            pdf_writer::Primitive::write(adjust, &mut *tj);
+            tj.push(b' ');
+            open = false;
+        }
+    }
+    if open {
+        tj.push(b'>');
+    }
+    tj.push(b']');
 }
 
 /// `TJ` adjustment (1/1000 em, positive moves left) turning a glyph's default advance into
@@ -169,61 +208,153 @@ fn write_linear_gradient(
     pattern
 }
 
-/// A text decoration line: a filled rectangle centred on `y` (top-down coordinates).
+/// A text decoration line centred on `y` (top-down coordinates).
 #[derive(Debug, Clone, Copy, PartialEq)]
-struct DecorationRect {
+struct DecorationLine {
     x: f32,
     y: f32,
     width: f32,
     thickness: f32,
     color: Color,
+    style: DecorationStyle,
+    /// Font size of the group's biggest span (`double` line gap).
+    font_size: f32,
 }
 
-/// pdfmake's `TextDecorator`: consecutive spans on a line with the same decoration and colour
-/// form one group, drawn with the metrics of its biggest span. Returns each group's rectangle,
-/// keyed by the index of its last span so it is drawn right after that span's text.
-fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
+impl DecorationLine {
+    /// pdfmake `TextDecorator._drawDecoration` for each `decorationStyle`.
+    fn draw(&self, content: &mut Content, page_h: f32) {
+        let (x, y, w, lw) = (self.x, self.y, self.width, self.thickness);
+        let c = self.color;
+        // Top-down rectangle.
+        let rect = |content: &mut Content, rx: f32, ry: f32, rw: f32, rh: f32| {
+            content.rect(rx, page_h - ry - rh, rw, rh);
+        };
+        let clip = |content: &mut Content, rx: f32, ry: f32, rw: f32, rh: f32| {
+            rect(content, rx, ry, rw, rh);
+            content.clip_nonzero();
+            content.end_path();
+        };
+        content.save_state();
+        match self.style {
+            DecorationStyle::Double => {
+                let gap = 0.5f32.max(lw).max(self.font_size * 0.15);
+                content.set_fill_rgb(c.r, c.g, c.b);
+                rect(content, x, y - lw / 2.0, w, lw / 2.0);
+                content.fill_nonzero();
+                rect(content, x, y + gap - lw / 2.0, w, lw / 2.0);
+                content.fill_nonzero();
+            }
+            DecorationStyle::Dashed => {
+                let count = (w / (3.96 + 2.84)).ceil() as usize;
+                clip(content, x, y, w, lw);
+                content.set_fill_rgb(c.r, c.g, c.b);
+                let mut dx = x;
+                for _ in 0..count {
+                    rect(content, dx, y - lw / 2.0, 3.96, lw);
+                    content.fill_nonzero();
+                    dx += 3.96 + 2.84;
+                }
+            }
+            DecorationStyle::Dotted => {
+                let count = if lw > 0.0 {
+                    (w / (lw * 3.0)).ceil() as usize
+                } else {
+                    0
+                };
+                clip(content, x, y, w, lw);
+                content.set_fill_rgb(c.r, c.g, c.b);
+                let mut dx = x;
+                for _ in 0..count {
+                    rect(content, dx, y - lw / 2.0, lw, lw);
+                    content.fill_nonzero();
+                    dx += lw * 3.0;
+                }
+            }
+            DecorationStyle::Wavy => {
+                let (sh, sv) = (0.7f32, 1.0f32);
+                let count = (w / (sh * 2.0)).ceil() as usize + 1;
+                clip(content, x, y - sv, w, 2.0 * sv);
+                content.set_line_width(lw / 3.0);
+                let py = |v: f32| page_h - v;
+                let mut wx = x - 1.0;
+                content.move_to(wx, py(y));
+                for _ in 0..count {
+                    content.cubic_to(
+                        wx + sh,
+                        py(y - sv),
+                        wx + sh * 2.0,
+                        py(y - sv),
+                        wx + sh * 3.0,
+                        py(y),
+                    );
+                    content.cubic_to(
+                        wx + sh * 4.0,
+                        py(y + sv),
+                        wx + sh * 5.0,
+                        py(y + sv),
+                        wx + sh * 6.0,
+                        py(y),
+                    );
+                    wx += sh * 6.0;
+                }
+                content.set_stroke_rgb(c.r, c.g, c.b);
+                content.stroke();
+            }
+            _ => {
+                content.set_fill_rgb(c.r, c.g, c.b);
+                rect(content, x, y - lw / 2.0, w, lw);
+                content.fill_nonzero();
+            }
+        }
+        content.restore_state();
+    }
+}
+
+/// pdfmake's `TextDecorator`: consecutive spans on a line with the same decoration, style,
+/// colour and thickness form one group, drawn with the metrics of its biggest span. Returns
+/// each group's line, keyed by the index of its last span so it is drawn right after that
+/// span's text.
+fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationLine> {
     const EPS: f32 = 0.01;
+    struct Group<'s> {
+        kind: Decoration,
+        first: &'s PositionedSpan,
+        big: &'s PositionedSpan,
+        width: f32,
+        end: f32,
+        last: usize,
+    }
     let mut out = HashMap::new();
-    // (decoration, first span, biggest span, total width, last span end x, last index)
-    let mut group: Option<(
-        Decoration,
-        &PositionedSpan,
-        &PositionedSpan,
-        f32,
-        f32,
-        usize,
-    )> = None;
-    let flush = |g: Option<(
-        Decoration,
-        &PositionedSpan,
-        &PositionedSpan,
-        f32,
-        f32,
-        usize,
-    )>,
-                 out: &mut HashMap<usize, DecorationRect>| {
-        let Some((kind, first, big, width, _, last)) = g else {
+    let mut group: Option<Group> = None;
+    let flush = |g: Option<Group>, out: &mut HashMap<usize, DecorationLine>| {
+        let Some(g) = g else {
             return;
         };
-        let ascent = big.run_ascender;
-        let descent = big.run_height - ascent;
-        let y = first.y_baseline
-            + match kind {
+        let ascent = g.big.run_ascender;
+        let descent = g.big.run_height - ascent;
+        let y = g.first.y_baseline
+            + g.first.baseline_shift
+            + match g.kind {
                 Decoration::Underline => descent * 0.45,
                 Decoration::Overline => -ascent * 0.85,
                 Decoration::LineThrough => -ascent * 0.25,
                 _ => return,
             };
-        let thickness = 0.5 + ((big.font_size - 8.0).max(0.0) / 2.0).floor() * 0.12;
+        let thickness = g
+            .first
+            .decoration_thickness
+            .unwrap_or(0.5 + ((g.big.font_size - 8.0).max(0.0) / 2.0).floor() * 0.12);
         out.insert(
-            last,
-            DecorationRect {
-                x: first.x,
+            g.last,
+            DecorationLine {
+                x: g.first.x,
                 y,
-                width,
+                width: g.width,
                 thickness,
-                color: first.color,
+                color: g.first.decoration_color,
+                style: g.first.decoration_style,
+                font_size: g.big.font_size,
             },
         );
     };
@@ -241,23 +372,32 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationRect> {
             flush(group.take(), &mut out);
             continue;
         };
-        let joins = group.as_ref().is_some_and(|&(k, first, _, _, end, _)| {
-            k == kind
-                && first.color == span.color
-                && (first.y_baseline - span.y_baseline).abs() < EPS
-                && (end - span.x).abs() < EPS
+        let joins = group.as_ref().is_some_and(|g| {
+            g.kind == kind
+                && g.first.decoration_color == span.decoration_color
+                && g.first.decoration_style == span.decoration_style
+                && g.first.decoration_thickness == span.decoration_thickness
+                && (g.first.y_baseline - span.y_baseline).abs() < EPS
+                && (g.end - span.x).abs() < EPS
         });
         if joins {
             let g = group.as_mut().expect("joined a group");
-            if span.font_size > g.2.font_size {
-                g.2 = span;
+            if span.font_size > g.big.font_size {
+                g.big = span;
             }
-            g.3 += span.width;
-            g.4 = span.x + span.width;
-            g.5 = idx;
+            g.width += span.width;
+            g.end = span.x + span.width;
+            g.last = idx;
         } else {
             flush(group.take(), &mut out);
-            group = Some((kind, span, span, span.width, span.x + span.width, idx));
+            group = Some(Group {
+                kind,
+                first: span,
+                big: span,
+                width: span.width,
+                end: span.x + span.width,
+                last: idx,
+            });
         }
     }
     flush(group, &mut out);
@@ -338,7 +478,9 @@ pub fn render_pdf(
         let opacities = page
             .rects()
             .map(|r| r.opacity)
-            .chain(page.images().map(|i| i.opacity));
+            .chain(page.images().map(|i| i.opacity))
+            .chain(page.spans().map(|s| s.opacity))
+            .chain(page.watermark.iter().map(|w| w.span.opacity));
         for o in opacities {
             let k = opacity_key(o);
             if k < 1000 && !gs_map.contains_key(&k) {
@@ -362,7 +504,7 @@ pub fn render_pdf(
     let mut font_index: HashMap<FontKey, usize> = HashMap::new();
     let mut last_font: Option<usize> = None;
     for page in &layout.pages {
-        for span in page.spans() {
+        for span in page.spans().chain(page.watermark.iter().map(|w| &w.span)) {
             let idx = match last_font {
                 Some(i)
                     if font_list[i].0.style == span.font_style
@@ -557,6 +699,7 @@ pub fn render_pdf(
         let mut cur_fill: Option<(f32, f32, f32)> = None;
         let mut cur_stroke: Option<(f32, f32, f32)> = None;
         let mut cur_line_width: Option<f32> = None;
+        let mut cur_dash: Option<([f32; 2], f32)> = None;
         let mut cur_font: Option<(usize, f32)> = None;
         let decorations = decoration_groups(&page.items);
         for (item_idx, item) in page.items.iter().enumerate() {
@@ -573,6 +716,13 @@ pub fn render_pdf(
                     if cur_line_width != Some(l.width) {
                         content.set_line_width(l.width);
                         cur_line_width = Some(l.width);
+                    }
+                    if cur_dash != l.dash {
+                        match l.dash {
+                            Some((array, phase)) => content.set_dash_pattern(array, phase),
+                            None => content.set_dash_pattern([], 0.0),
+                        };
+                        cur_dash = l.dash;
                     }
                     content.move_to(l.x1, page_h - l.y1);
                     content.line_to(l.x2, page_h - l.y2);
@@ -736,6 +886,13 @@ pub fn render_pdf(
             last_font = Some(idx);
             let res = &font_list[idx].1;
 
+            // pdfmake sets the text's opacity before drawing it; its decoration keeps it.
+            let faded = gs_map.get(&opacity_key(span.opacity));
+            let saved = (cur_fill, cur_font);
+            if let Some((gs, _)) = faded {
+                content.save_state();
+                content.set_parameters(Name(gs.as_bytes()));
+            }
             content.begin_text();
             // Fill color and font persist across `BT`/`ET` (everything else that changes
             // them is wrapped in `q`/`Q`), so they are emitted when they change.
@@ -748,77 +905,43 @@ pub fn render_pdf(
                 content.set_font(Name(res.pdf_name.as_bytes()), span.font_size);
                 cur_font = Some((idx, span.font_size));
             }
-            content.next_line(span.x, pdf_y);
-            match &res.kind {
-                FontKind::Standard(font) => {
-                    // Like embedded fonts below, with one-byte character codes.
-                    tj.clear();
-                    tj.push(b'[');
-                    let mut open = false;
-                    for g in &span.shaped {
-                        if !open {
-                            tj.push(b'<');
-                            open = true;
-                        }
-                        push_hex_u8(&mut tj, g.gid as u8);
-                        let default = font.width(g.gid as u8) as f32 * span.font_size / 1000.0;
-                        let adjust = tj_adjust(default, g.x_advance, span.font_size);
-                        if adjust.abs() > 0.01 {
-                            tj.extend_from_slice(b"> ");
-                            pdf_writer::Primitive::write(adjust, &mut tj);
-                            tj.push(b' ');
-                            open = false;
-                        }
-                    }
-                    if open {
-                        tj.push(b'>');
-                    }
-                    tj.push(b']');
-                    content.op("TJ").operand(RawOperand(&tj));
-                }
-                FontKind::Embedded(font) => {
-                    // TJ with adjustments wherever the shaped advance (kerning, character
-                    // spacing, justification) differs from the glyph's default width. Glyph
-                    // runs are hex strings: 4 bytes per CID (pdf-writer's literal strings
-                    // escape the 0x00 high bytes of small CIDs as `\000`).
-                    let upem = font.metrics.units_per_em.max(1) as f32;
-                    tj.clear();
-                    tj.push(b'[');
-                    let mut open = false;
-                    for g in &span.shaped {
-                        let gid = g.gid as usize;
-                        if !open {
-                            tj.push(b'<');
-                            open = true;
-                        }
-                        push_hex_u16(&mut tj, font.cids.get(gid).copied().unwrap_or(g.gid));
-                        let default = font.advances.get(gid).copied().unwrap_or(0) as f32
-                            * span.font_size
-                            / upem;
-                        let adjust = tj_adjust(default, g.x_advance, span.font_size);
-                        if adjust.abs() > 0.01 {
-                            tj.extend_from_slice(b"> ");
-                            pdf_writer::Primitive::write(adjust, &mut tj);
-                            tj.push(b' ');
-                            open = false;
-                        }
-                    }
-                    if open {
-                        tj.push(b'>');
-                    }
-                    tj.push(b']');
-                    content.op("TJ").operand(RawOperand(&tj));
-                }
-            }
+            content.next_line(span.x, pdf_y - span.baseline_shift);
+            write_tj(&mut tj, span, &res.kind);
+            content.op("TJ").operand(RawOperand(&tj));
             content.end_text();
 
             if let Some(d) = decorations.get(&item_idx) {
-                content.save_state();
-                content.set_fill_rgb(d.color.r, d.color.g, d.color.b);
-                content.rect(d.x, page_h - d.y - d.thickness / 2.0, d.width, d.thickness);
-                content.fill_nonzero();
-                content.restore_state();
+                d.draw(&mut content, page_h);
             }
+            if faded.is_some() {
+                content.restore_state();
+                (cur_fill, cur_font) = saved;
+            }
+        }
+
+        if let Some(w) = &page.watermark {
+            // pdfmake \`renderWatermark\`: drawn last, rotated around the page center.
+            let span = &w.span;
+            let key = FontKey {
+                family: span.font_name.clone(),
+                style: span.font_style,
+            };
+            let res = &font_list[font_index[&key]].1;
+            content.save_state();
+            if let Some((gs, _)) = gs_map.get(&opacity_key(span.opacity)) {
+                content.set_parameters(Name(gs.as_bytes()));
+            }
+            let (s, c) = (-w.angle).to_radians().sin_cos();
+            let (cx, cy) = (page.size.width / 2.0, page_h / 2.0);
+            content.transform([c, s, -s, c, cx - cx * c + cy * s, cy - cx * s - cy * c]);
+            content.set_fill_rgb(span.color.r, span.color.g, span.color.b);
+            content.begin_text();
+            content.set_font(Name(res.pdf_name.as_bytes()), span.font_size);
+            content.next_line(span.x, page_h - span.y_baseline);
+            write_tj(&mut tj, span, &res.kind);
+            content.op("TJ").operand(RawOperand(&tj));
+            content.end_text();
+            content.restore_state();
         }
 
         let (stream_bytes, compressed) = maybe_compress(&content.finish(), compress);

@@ -1,0 +1,9 @@
+{
+  "watermark": "draft",
+  "content": [
+    { "section": ["Section 1 uses the document watermark."] },
+    { "section": ["Section 2 has its own, angled, at 40 pt."], "watermark": { "text": "Section two", "angle": -30, "fontSize": 40, "color": "red", "italics": true } },
+    { "section": ["Section 3 inherits section 2's."], "watermark": "inherit", "pageOrientation": "landscape" },
+    { "section": ["Section 4 has none."], "watermark": null }
+  ]
+}

@@ -1,0 +1,23 @@
+{
+  "content": [
+    { "text": "Solid underline in red", "decoration": "underline", "decorationColor": "red" },
+    { "text": "Double underline", "decoration": "underline", "decorationStyle": "double", "margin": [0, 6, 0, 0] },
+    { "text": "Dashed underline that is fairly long", "decoration": "underline", "decorationStyle": "dashed", "margin": [0, 6, 0, 0] },
+    { "text": "Dotted underline that is fairly long", "decoration": "underline", "decorationStyle": "dotted", "margin": [0, 6, 0, 0] },
+    { "text": "Wavy underline that is fairly long", "decoration": "underline", "decorationStyle": "wavy", "decorationColor": "blue", "margin": [0, 6, 0, 0] },
+    { "text": "Thick line through", "decoration": "lineThrough", "decorationThickness": 2, "fontSize": 18, "margin": [0, 6, 0, 0] },
+    { "text": "Overline dashed green", "decoration": "overline", "decorationStyle": "dashed", "decorationColor": "green", "fontSize": 16, "margin": [0, 6, 0, 0] },
+    {
+      "text": [
+        { "text": "solid ", "decoration": "underline" },
+        { "text": "dotted ", "decoration": "underline", "decorationStyle": "dotted" },
+        { "text": "red", "decoration": "underline", "decorationColor": "red" },
+        " x",
+        { "text": "2", "sup": true, "decoration": "underline" }
+      ],
+      "margin": [0, 6, 0, 0]
+    },
+    { "text": "Double at 24 pt", "decoration": "underline", "decorationStyle": "double", "fontSize": 24, "margin": [0, 6, 0, 0] },
+    { "text": "Invalid decoration color falls back to the text color", "decoration": "underline", "decorationColor": "notacolor", "color": "purple" }
+  ]
+}

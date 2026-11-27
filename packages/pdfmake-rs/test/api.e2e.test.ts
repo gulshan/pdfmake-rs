@@ -111,6 +111,48 @@ describe.skipIf(!built)("api extras", async () => {
     expect(bytes.equals(sync.renderSync(table(undefined, withColumns.content[0].table.body) as never))).toBe(false);
   });
 
+  it("calls table line style callbacks and renders their dashes", () => {
+    const calls: Array<[string, number, number]> = [];
+    const doc = (layout?: object) => ({
+      content: [{ table: { body: [["a", "b"], ["c", "d"]] }, ...(layout ? { layout } : {}) }],
+    });
+    const dashed = sync.renderSync(
+      doc({
+        hLineStyle: (i: number, node: { table: { body: unknown[] } }) => {
+          calls.push(["h", i, node.table.body.length]);
+          return i === 1 ? { dash: { length: 4, space: 2 } } : null;
+        },
+        vLineStyle: (i: number) => {
+          calls.push(["v", i, 0]);
+          return undefined;
+        },
+      }) as never,
+      { strict: true },
+    );
+    expect(calls.filter((c) => c[0] === "h").map((c) => c[1])).toEqual([0, 1, 2]);
+    expect(calls.filter((c) => c[0] === "h").every((c) => c[2] === 2)).toBe(true);
+    expect(calls.filter((c) => c[0] === "v").map((c) => c[1])).toEqual([0, 1, 2]);
+    const solid = sync.renderSync(doc() as never);
+    expect(dashed.equals(solid)).toBe(false);
+    expect(sync.renderSync(doc({ hLineStyle: () => null }) as never).equals(solid)).toBe(true);
+  });
+
+  it("renders watermarks, sup/sub, noWrap, decoration styles and table alignment", () => {
+    const doc = {
+      watermark: { text: "DRAFT", opacity: 0.2 },
+      content: [
+        { text: ["x", { text: "2", sup: true }, " H", { text: "2", sub: true }, "O"] },
+        { text: "dashed", decoration: "underline", decorationStyle: "dashed", decorationColor: "red" },
+        { text: "no wrap", noWrap: true, wordBreak: "break-all", preserveTrailingSpaces: true },
+        { tableAlignment: "center", table: { body: [[{ text: "c", verticalAlignment: "middle" }]] } },
+      ],
+    };
+    // Supported properties: strict mode accepts them.
+    const bytes = sync.renderSync(doc as never, { strict: true });
+    const { watermark: _, ...unmarked } = doc;
+    expect(bytes.equals(sync.renderSync(unmarked as never))).toBe(false);
+  });
+
   it("uses the first registered family when Roboto is not registered", () => {
     const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
       const pdfMake = sync.createPdfMake();

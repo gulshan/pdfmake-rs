@@ -90,7 +90,7 @@ describe.skipIf(!built)("errors", async () => {
 
   it("rejects or warns about ignored properties with the strict option", async () => {
     const doc = {
-      watermark: "draft",
+      patterns: {},
       content: [{ qr: "data" }, { text: "a", colour: "red" }],
     } as never;
     const error = await caught(() => node.render(doc, { strict: true }));
@@ -98,7 +98,7 @@ describe.skipIf(!built)("errors", async () => {
     expect(error.properties).toEqual([
       { path: "content[0].qr", property: "qr", kind: "unsupported" },
       { path: "content[1].colour", property: "colour", kind: "unknown" },
-      { path: "watermark", property: "watermark", kind: "unsupported" },
+      { path: "patterns", property: "patterns", kind: "unsupported" },
     ]);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

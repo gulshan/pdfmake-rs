@@ -32,11 +32,12 @@ use std::sync::Arc;
 pub use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
 pub use crate::model::{
     Alignment, CanvasColor, CanvasDash, CanvasKind, CanvasPoint, CanvasVector, Color, ColorSpec,
-    ContentInput, ContentNode, ContentObject, CornerRadius, Decoration, Dimension,
+    ContentInput, ContentNode, ContentObject, CornerRadius, Decoration, DecorationStyle, Dimension,
     DocumentDefinition, DocumentInfo, DynamicContent, Func, ImageCover, ImageSource,
-    InlineTableLayout, LayoutColor, LayoutNumber, LineCap, LineJoin, ListSeparator, ListType,
-    PageBreak, PageBreakBefore, PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec,
-    PdfPermissions, Style, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
+    InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin, LineStyle,
+    ListSeparator, ListType, PageBreak, PageBreakBefore, PageMarginsSpec, PageOrientation,
+    PageSize, PageSizeSpec, PdfPermissions, Style, StyleRef, TableDefinition, TableHeights,
+    TableLayoutSpec, TableWidths, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
 };
 pub use crate::{nodes, row};
 
@@ -238,6 +239,36 @@ pub trait Styled: Sized {
     fn preserve_leading_spaces(self) -> Self {
         self.with(|o| o.preserve_leading_spaces = Some(true))
     }
+    /// Trailing spaces count for alignment instead of being cut at line ends.
+    fn preserve_trailing_spaces(self) -> Self {
+        self.with(|o| o.preserve_trailing_spaces = Some(true))
+    }
+    /// Superscript: 58% of the font size, raised.
+    fn sup(self) -> Self {
+        self.with(|o| o.sup = Some(true))
+    }
+    /// Subscript: 58% of the font size, lowered.
+    fn sub(self) -> Self {
+        self.with(|o| o.sub = Some(true))
+    }
+    /// Keeps the text on one line: no wrapping, and long words are not broken.
+    fn no_wrap(self) -> Self {
+        self.with(|o| o.no_wrap = Some(true))
+    }
+    /// `WordBreak::BreakAll`: lines may break between any two characters.
+    fn word_break(self, word_break: WordBreak) -> Self {
+        self.with(|o| o.word_break = Some(word_break))
+    }
+    fn decoration_style(self, style: DecorationStyle) -> Self {
+        self.with(|o| o.decoration_style = Some(style))
+    }
+    /// Decoration color (default: the text color).
+    fn decoration_color(self, color: impl Into<ColorSpec>) -> Self {
+        self.with(|o| o.decoration_color = Some(color.into()))
+    }
+    fn decoration_thickness(self, thickness: f32) -> Self {
+        self.with(|o| o.decoration_thickness = Some(thickness))
+    }
 
     /// `margin`: one value, `[horizontal, vertical]` or `[left, top, right, bottom]`.
     fn margin(self, margin: impl Into<PageMarginsSpec>) -> Self {
@@ -314,6 +345,10 @@ pub trait Styled: Sized {
     /// Cell border colors: `[left, top, right, bottom]`.
     fn border_color(self, colors: [Option<ColorSpec>; 4]) -> Self {
         self.with(|o| o.border_color = Some(colors))
+    }
+    /// Cell content position within its row (content that stays on one page).
+    fn vertical_alignment(self, alignment: VerticalAlignment) -> Self {
+        self.with(|o| o.vertical_alignment = Some(alignment))
     }
 }
 
@@ -400,6 +435,12 @@ impl Node {
 impl Table {
     fn def(&mut self) -> &mut TableDefinition {
         self.node.0.table.get_or_insert_with(Default::default)
+    }
+
+    /// Position of the table when it is narrower than the available width
+    /// (`tableAlignment`); `alignment` (via [`Styled`]) aligns the cells' text instead.
+    pub fn table_alignment(self, alignment: Alignment) -> Self {
+        self.with(|o| o.table_alignment = Some(alignment))
     }
 
     /// Alignment of every cell in each column (header rows included), like Typst's
@@ -600,6 +641,90 @@ impl InlineTableLayout {
     }
     pub fn default_border(mut self, on: bool) -> Self {
         self.default_border = Some(on);
+        self
+    }
+    /// Dash style of horizontal lines (`hLineStyle`).
+    pub fn h_line_style(mut self, v: impl Into<LayoutLineStyle>) -> Self {
+        self.h_line_style = Some(v.into());
+        self
+    }
+    /// Dash style of vertical lines (`vLineStyle`).
+    pub fn v_line_style(mut self, v: impl Into<LayoutLineStyle>) -> Self {
+        self.v_line_style = Some(v.into());
+        self
+    }
+}
+
+impl From<LineStyle> for LayoutLineStyle {
+    fn from(s: LineStyle) -> Self {
+        Self::Static(Some(s))
+    }
+}
+
+impl LayoutLineStyle {
+    /// `(index, table)`; `None` draws a solid line.
+    pub fn func(
+        f: impl Fn(usize, &TableNodeInfo) -> Option<LineStyle> + Send + Sync + 'static,
+    ) -> Self {
+        Self::Fn(Func(Arc::new(f)))
+    }
+}
+
+impl From<&str> for WatermarkSpec {
+    fn from(text: &str) -> Self {
+        Self::Text(text.to_string())
+    }
+}
+
+impl From<String> for WatermarkSpec {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<Watermark> for WatermarkSpec {
+    fn from(w: Watermark) -> Self {
+        Self::Options(w)
+    }
+}
+
+/// Watermark builder: `Watermark::new("DRAFT").color(Color::hex(0xcc0000)).opacity(0.2)`.
+impl Watermark {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Default::default()
+        }
+    }
+    pub fn font(mut self, family: impl Into<String>) -> Self {
+        self.font = Some(family.into());
+        self
+    }
+    /// Fixed font size (default: the biggest that fits the page).
+    pub fn font_size(mut self, size: f32) -> Self {
+        self.font_size = Some(Dimension::Fixed(size));
+        self
+    }
+    pub fn color(mut self, color: impl Into<ColorSpec>) -> Self {
+        self.color = Some(color.into());
+        self
+    }
+    /// Default 0.6.
+    pub fn opacity(mut self, opacity: f32) -> Self {
+        self.opacity = Some(opacity);
+        self
+    }
+    pub fn bold(mut self) -> Self {
+        self.bold = Some(true);
+        self
+    }
+    pub fn italics(mut self) -> Self {
+        self.italics = Some(true);
+        self
+    }
+    /// Degrees, clockwise (default: along the diagonal from bottom left to top right).
+    pub fn angle(mut self, degrees: f32) -> Self {
+        self.angle = Some(degrees);
         self
     }
 }
@@ -816,6 +941,11 @@ impl DocumentDefinition {
         self.compress = Some(on);
         self
     }
+    /// Text drawn across every page: `"DRAFT"` or a [`Watermark`].
+    pub fn watermark(mut self, watermark: impl Into<WatermarkSpec>) -> Self {
+        self.watermark = Some(watermark.into());
+        self
+    }
     /// Encrypts the PDF; viewers ask for this password.
     pub fn user_password(mut self, password: impl Into<String>) -> Self {
         self.user_password = Some(password.into());
@@ -902,6 +1032,50 @@ impl Style {
     }
     pub fn link(mut self, url: impl Into<String>) -> Self {
         self.link = Some(url.into());
+        self
+    }
+    pub fn opacity(mut self, v: f32) -> Self {
+        self.opacity = Some(v);
+        self
+    }
+    pub fn sup(mut self) -> Self {
+        self.sup = Some(true);
+        self
+    }
+    pub fn sub(mut self) -> Self {
+        self.sub = Some(true);
+        self
+    }
+    pub fn no_wrap(mut self) -> Self {
+        self.no_wrap = Some(true);
+        self
+    }
+    pub fn word_break(mut self, v: WordBreak) -> Self {
+        self.word_break = Some(v);
+        self
+    }
+    pub fn leading_indent(mut self, v: f32) -> Self {
+        self.leading_indent = Some(v);
+        self
+    }
+    pub fn preserve_leading_spaces(mut self) -> Self {
+        self.preserve_leading_spaces = Some(true);
+        self
+    }
+    pub fn preserve_trailing_spaces(mut self) -> Self {
+        self.preserve_trailing_spaces = Some(true);
+        self
+    }
+    pub fn decoration_style(mut self, v: DecorationStyle) -> Self {
+        self.decoration_style = Some(v);
+        self
+    }
+    pub fn decoration_color(mut self, v: impl Into<ColorSpec>) -> Self {
+        self.decoration_color = Some(v.into());
+        self
+    }
+    pub fn decoration_thickness(mut self, v: f32) -> Self {
+        self.decoration_thickness = Some(v);
         self
     }
 }

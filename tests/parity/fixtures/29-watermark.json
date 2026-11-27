@@ -1,0 +1,7 @@
+{
+  "watermark": { "text": "CONFIDENTIAL", "color": "blue", "opacity": 0.3, "bold": true },
+  "content": [
+    "First page under a watermark.",
+    { "text": "Second page", "pageBreak": "before" }
+  ]
+}

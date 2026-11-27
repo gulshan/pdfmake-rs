@@ -35,7 +35,12 @@ type TrampolinePayload =
   | { kind: "dynamic"; currentPage: number; pageCount: number; pageSize: unknown }
   | { kind: "background"; currentPage: number; pageSize: unknown }
   | { kind: "pageBreak"; index: number; nodes: LayoutNodeInfo[] }
-  | { kind: "tableNumber" | "tableColor"; index: number; node: TableNodePayload; colIndex?: number };
+  | {
+      kind: "tableNumber" | "tableColor" | "tableLineStyle";
+      index: number;
+      node: TableNodePayload;
+      colIndex?: number;
+    };
 
 export interface ExtractedCallbacks {
   sanitized: unknown;
@@ -160,6 +165,7 @@ export function extractCallbacks(docDefinition: unknown, tableLayouts?: Record<s
         return callPageBreakBefore(fn, p.index, p.nodes);
       case "tableNumber":
       case "tableColor":
+      case "tableLineStyle":
         return fn(p.index, tableNodeShim(p.node), p.colIndex);
       default:
         return fn(payload);

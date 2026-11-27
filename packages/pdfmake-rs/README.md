@@ -162,6 +162,9 @@ several shapes (such as a `header` object) are not checked.
   coordinates and a canvas taller than a page is an error.
 - `pageReference` and `textReference` also work in a static `header`, `footer` or
   `background` (pdfmake 0.3.15 reports "Page reference id not found" there).
+- An attachment from the VFS without a `name` is named after its VFS entry (pdfmake names it
+  after the file's bytes), and an `attachment` node in an `auto`-width column is as wide as its
+  icon (pdfmake fails).
 - Some document features are accepted but not rendered yet; see the header of
   `src/types/document.ts`.
 

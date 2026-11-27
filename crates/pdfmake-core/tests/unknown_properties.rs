@@ -9,8 +9,8 @@ fn reports_paths_of_unknown_properties() {
         "styles": { "header": { "fontSize": 18, "fontSze": 12 } },
         "content": [
             "plain",
-            { "text": "linked", "linkToFile": "notes.txt", "bold": true },
-            { "stack": [{ "attachment": "data" }, { "text": "ok", "colour": "red" }] },
+            { "text": "placed", "absolutePosition": { "x": 1, "y": 2 }, "bold": true },
+            { "stack": [{ "text": "a", "fontFeatures": ["smcp"] }, { "text": "ok", "colour": "red" }] },
             { "table": { "body": [[{ "text": "cell", "verticalAlignment": "middle" }]] } },
             { "ul": ["a"], "type": "square" }
         ]
@@ -19,8 +19,8 @@ fn reports_paths_of_unknown_properties() {
         unknown_properties(doc).unwrap(),
         // serde_json objects iterate in key order
         [
-            "content[1].linkToFile",
-            "content[2].stack[0].attachment",
+            "content[1].absolutePosition",
+            "content[2].stack[0].fontFeatures",
             "content[2].stack[1].colour",
             "styles.header.fontSze",
         ]

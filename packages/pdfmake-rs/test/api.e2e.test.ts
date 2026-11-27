@@ -178,6 +178,30 @@ describe.skipIf(!built)("api extras", async () => {
     expect(() => sync.renderSync(doc({ mode: "numeric" }) as never)).toThrow(/QR code: invalid data format/);
   });
 
+  it("embeds files and attachments from bytes, data URLs and the VFS", () => {
+    const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
+    const csv = new TextEncoder().encode("a,b\n1,2\n");
+    const pdfMake = sync.createPdfMake();
+    pdfMake.addVirtualFileSystem({ "notes.txt": btoa("Embedded notes") });
+    const doc = {
+      files: {
+        "notes.txt": { src: "notes.txt", description: "Plain notes" },
+        "data.csv": { src: csv, type: "text/csv" },
+        "buffer.bin": { src: csv.buffer },
+        "json.bin": { src: { type: "Buffer", data: [104, 105] } },
+      },
+      attachments: { report: { src: "data:text/csv;base64,YSxiCjEsMgo=", name: "report.csv" } },
+      content: [{ attachment: "report", icon: "Paperclip" }, "text"],
+    };
+    // Supported properties: strict mode accepts them.
+    const out = text(pdfMake.renderSync(doc as never, { strict: true }));
+    expect(out.match(/\/Type \/Filespec/g)?.length).toBe(5);
+    expect(out).toContain("/EmbeddedFiles");
+    expect(out).toContain("/Subtype /FileAttachment");
+    expect(out).toContain("/Subtype /text#2Fcsv");
+    expect(() => pdfMake.renderSync({ content: [{ attachment: "missing" }] } as never)).toThrow(/No attachment: missing/);
+  });
+
   it("uses the first registered family when Roboto is not registered", () => {
     const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
       const pdfMake = sync.createPdfMake();

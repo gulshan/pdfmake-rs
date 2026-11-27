@@ -26,14 +26,14 @@ pub use callbacks::{
 pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontSource, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
-    Alignment, CallbackId, CallbackRef, CanvasKind, Color, ColorSpec, ContentInput, ContentNode,
-    ContentObject, Decoration, DecorationStyle, Dimension, DocumentDefinition, DocumentInfo,
-    DynamicContent, Fit, Func, ImageCover, ImageSource, InheritKeyword, Inheritable,
-    InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin, LineStyle,
-    ListSeparator, ListType, PageBreak, PageBreakBefore, PageMargins, PageOrientation, PageSize,
-    PdfPermissions, Style, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths,
-    Toc, TocItem, UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec,
-    WordBreak,
+    Alignment, AttachmentRef, CallbackId, CallbackRef, CanvasKind, Color, ColorSpec, ContentInput,
+    ContentNode, ContentObject, Decoration, DecorationStyle, Dimension, DocumentDefinition,
+    DocumentInfo, DynamicContent, FileSpec, Fit, Func, ImageCover, ImageSource, InheritKeyword,
+    Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin,
+    LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore, PageMargins,
+    PageOrientation, PageSize, PdfPermissions, Style, StyleRef, TableDefinition, TableHeights,
+    TableLayoutSpec, TableWidths, Toc, TocItem, UnbreakableOverflowPolicy, VerticalAlignment,
+    Watermark, WatermarkSpec, WordBreak,
 };
 pub use standard_fonts::StandardFont;
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};

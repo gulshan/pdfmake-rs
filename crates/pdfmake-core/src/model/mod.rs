@@ -366,6 +366,91 @@ pub struct DocumentDefinition {
     /// Text drawn diagonally across every page (sections may override it).
     #[cfg_attr(feature = "serde", serde(default))]
     pub watermark: Option<WatermarkSpec>,
+    /// Files embedded in the PDF (listed in the viewer's attachments), in order.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub files: Option<NamedList<FileSpec>>,
+    /// Named files for `attachment` nodes and `linkToFile`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub attachments: Option<NamedList<FileSpec>>,
+}
+
+/// A JSON object kept in key order (embedded files are written in that order).
+#[derive(Debug, Clone, Default)]
+pub struct NamedList<T>(pub Vec<(String, T)>);
+
+impl<T> NamedList<T> {
+    pub fn get(&self, name: &str) -> Option<&T> {
+        self.0.iter().find(|(n, _)| n == name).map(|(_, v)| v)
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<T: Serialize> Serialize for NamedList<T> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = s.serialize_map(Some(self.0.len()))?;
+        for (k, v) in &self.0 {
+            map.serialize_entry(k, v)?;
+        }
+        map.end()
+    }
+}
+
+#[cfg(feature = "serde")]
+impl<'de, T: Deserialize<'de>> Deserialize<'de> for NamedList<T> {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        struct Visitor<T>(std::marker::PhantomData<T>);
+        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Visitor<T> {
+            type Value = NamedList<T>;
+            fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+                f.write_str("an object")
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Self::Value, A::Error> {
+                let mut entries = Vec::new();
+                while let Some(entry) = map.next_entry()? {
+                    entries.push(entry);
+                }
+                Ok(NamedList(entries))
+            }
+        }
+        d.deserialize_map(Visitor(std::marker::PhantomData))
+    }
+}
+
+/// An embedded file: `{ src, name, description, hidden, relationship, type }`.
+#[derive(Debug, Clone, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct FileSpec {
+    /// A data URL, a VFS name, a URL (loaded into the VFS beforehand) or `{ url, headers }`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub src: Option<ImageSource>,
+    /// File name shown in the viewer (default: the `files` key, or `src`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub name: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub description: Option<String>,
+    /// Not listed in the document's attachments (only reachable from an annotation).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub hidden: Option<bool>,
+    /// `AFRelationship`: `Source`, `Data`, `Alternative`, `Supplement` or `Unspecified` (default).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub relationship: Option<String>,
+    /// MIME type (default: the data URL's).
+    #[cfg_attr(feature = "serde", serde(default, rename = "type"))]
+    pub mime_type: Option<String>,
+}
+
+/// An attachment by name (from `attachments`) or given directly.
+#[derive(Debug, Clone)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(untagged))]
+pub enum AttachmentRef {
+    Name(String),
+    File(Box<FileSpec>),
 }
 
 /// `watermark`: the text, or the text with its options.
@@ -745,6 +830,17 @@ pub struct ContentObject {
         )
     )]
     pub watermark: Option<Option<WatermarkSpec>>,
+
+    // Attachments
+    /// A file attachment icon (`width` 7 and `height` 18 by default).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub attachment: Option<AttachmentRef>,
+    /// Attachment icon: `GraphPushPin`, `PaperclipTag`, `Paperclip`, `Graph`, `PushPin` or `Tag`.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub icon: Option<String>,
+    /// Image: opens this attachment when clicked.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub link_to_file: Option<AttachmentRef>,
 
     // QR codes
     /// QR code of this text (`background` and `foreground` color it, `fit` sizes it).
@@ -2001,7 +2097,7 @@ impl Color {
 }
 
 /// Deserializes a document definition and returns the paths of the properties the model does
-/// not know (`content[2].attachment`, `styles.header.fontSze`), in the order the deserializer visits
+/// not know (`content[2].fontFeatures`, `styles.header.fontSze`), in the order the deserializer visits
 /// them (key order for `serde_json` values). Properties inside
 /// values that can take several shapes (such as `header` objects) are not reported.
 #[cfg(feature = "serde")]

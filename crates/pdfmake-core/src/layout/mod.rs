@@ -18,7 +18,7 @@ use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData, Ima
 use crate::layout::shaping::{shape_text_with_face, ShapedGlyph};
 use crate::layout::table::TableCtx;
 use crate::model::{
-    Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration,
+    Alignment, AttachmentRef, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Decoration,
     DecorationStyle, Dimension, DocumentDefinition, DynamicContent, Fit, ImageSource, Inheritable,
     InlineTableLayout, LinkTargets, ListSeparator, ListType, PageBreak, PageBreakBefore,
     PageMargins, PageOrientation, PageSize, PageSizeSpec, Style, StyleRef,
@@ -361,8 +361,21 @@ pub struct NamedDestination {
     pub y: f32,
 }
 
-/// A drawable item on a page; items are painted in order. `Link` and `Destination` are not
-/// painted: they become annotations and named destinations.
+/// A file attachment annotation (pdfkit `fileAnnotation`); `rect` is `[x, y, width, height]`
+/// with `y` the top edge (top-down).
+#[derive(Debug, Clone)]
+pub struct PositionedAttachment {
+    pub rect: [f32; 4],
+    pub file: AttachmentRef,
+    /// `Name`: the icon.
+    pub icon: Option<String>,
+    /// `linkToFile` on an image: pdfkit's empty appearance with this `BBox` (top-down values,
+    /// as pdfmake passes them).
+    pub appearance_bbox: Option<[f32; 4]>,
+}
+
+/// A drawable item on a page; items are painted in order. `Link`, `Destination` and
+/// `Attachment` are not painted: they become annotations and named destinations.
 #[derive(Debug, Clone)]
 pub enum PageItem {
     Text(PositionedSpan),
@@ -374,6 +387,7 @@ pub enum PageItem {
     Vector(PositionedVector),
     Link(LinkArea),
     Destination(NamedDestination),
+    Attachment(PositionedAttachment),
 }
 
 impl PageItem {
@@ -413,6 +427,7 @@ impl PageItem {
             }
             PageItem::Link(l) => l.rect[1] += dy,
             PageItem::Destination(d) => d.y += dy,
+            PageItem::Attachment(a) => a.rect[1] += dy,
         }
     }
 }
@@ -511,6 +526,13 @@ impl LaidOutPage {
     pub fn links(&self) -> impl Iterator<Item = &LinkArea> {
         self.items.iter().filter_map(|i| match i {
             PageItem::Link(l) => Some(l),
+            _ => None,
+        })
+    }
+
+    pub fn attachments(&self) -> impl Iterator<Item = &PositionedAttachment> {
+        self.items.iter().filter_map(|i| match i {
+            PageItem::Attachment(a) => Some(a),
             _ => None,
         })
     }
@@ -1639,6 +1661,18 @@ impl<'a> LayoutEngine<'a> {
             self.layout_canvas(vectors, &style)?;
         } else if obj.qr.is_some() {
             self.layout_qr(obj, &style)?;
+        } else if let Some(ref file) = obj.attachment {
+            // pdfmake `measureAttachment` / `addAttachment`: an icon area, not aligned.
+            let w = fixed_dimension(&obj.width).unwrap_or(7.0);
+            let h = fixed_dimension(&obj.height).unwrap_or(18.0);
+            self.ensure_space(h)?;
+            self.push_item(PageItem::Attachment(PositionedAttachment {
+                rect: [self.area_left, self.cursor_y, w, h],
+                file: file.clone(),
+                icon: obj.icon.clone(),
+                appearance_bbox: None,
+            }));
+            self.cursor_y += h;
         }
 
         self.area_left = saved_left;
@@ -1803,6 +1837,9 @@ impl<'a> LayoutEngine<'a> {
                 } else if obj.qr.is_some() {
                     let w = qr_code(obj)?.size;
                     (w, w)
+                } else if obj.attachment.is_some() {
+                    let w = fixed_dimension(&obj.width).unwrap_or(7.0);
+                    (w, w)
                 } else {
                     (0.0, 0.0)
                 };
@@ -1867,6 +1904,16 @@ impl<'a> LayoutEngine<'a> {
                 [x + draw[0], y + draw[1], draw[2], draw[3]]
             };
             self.push_link(rect, targets);
+        }
+        // pdfmake renders `linkToFile` for images only.
+        if let (Some(file), Some(_)) = (&obj.link_to_file, &obj.image) {
+            let rect = [x + draw[0], y + draw[1], draw[2], draw[3]];
+            self.push_item(PageItem::Attachment(PositionedAttachment {
+                rect,
+                file: file.clone(),
+                icon: None,
+                appearance_bbox: Some(rect),
+            }));
         }
         self.cursor_y += h;
         Ok(())
@@ -3002,6 +3049,8 @@ fn node_type(node: &ContentNode) -> &'static str {
                 "svg"
             } else if o.qr.is_some() {
                 "qr"
+            } else if o.attachment.is_some() {
+                "attachment"
             } else {
                 "unknown"
             }

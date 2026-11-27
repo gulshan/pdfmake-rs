@@ -1,3 +1,5 @@
+mod files;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use miniz_oxide::deflate::compress_to_vec_zlib;
@@ -583,18 +585,36 @@ pub fn render_pdf(
         }
     }
 
+    let files = files::EmbeddedFiles::collect(doc, layout, vfs, &mut alloc)?;
+    let (embedded_tree, associated_files) = files.catalog_entries();
+
     // Write Catalog & Document Info
     {
         let print_action = options.open_action_as_print.then(&mut alloc);
         let mut catalog = pdf.catalog(catalog_id);
         catalog.pages(pages_id);
-        if !destinations.is_empty() {
+        if !destinations.is_empty() || !embedded_tree.is_empty() {
             let mut names = catalog.names();
-            let mut tree = names.destinations();
-            let mut entries = tree.names();
-            for (name, (r, ..)) in &destinations {
-                entries.insert(Str(name), *r);
+            if !destinations.is_empty() {
+                let mut tree = names.destinations();
+                let mut entries = tree.names();
+                for (name, (r, ..)) in &destinations {
+                    entries.insert(Str(name), *r);
+                }
             }
+            if !embedded_tree.is_empty() {
+                let mut tree = names.embedded_files();
+                let mut entries = tree.names();
+                for (name, r) in &embedded_tree {
+                    entries.insert(Str(name.as_bytes()), *r);
+                }
+            }
+        }
+        if !associated_files.is_empty() {
+            catalog
+                .insert(Name(b"AF"))
+                .array()
+                .items(associated_files.iter().copied());
         }
         if encrypting {
             // AES-256 (R6) is an Adobe extension level 8 feature of PDF 1.7.
@@ -615,6 +635,7 @@ pub fn render_pdf(
                 .pair(Name(b"N"), Name(b"Print"));
         }
     }
+    files.write(&mut pdf, compress);
     for (r, page_idx, x, y) in destinations.values() {
         let page_h = layout.pages[*page_idx].size.height;
         pdf.destination(*r)
@@ -768,7 +789,7 @@ pub fn render_pdf(
                     continue;
                 }
                 // Annotations and destinations are written outside the content stream.
-                PageItem::Link(_) | PageItem::Destination(_) => continue,
+                PageItem::Link(_) | PageItem::Destination(_) | PageItem::Attachment(_) => continue,
                 PageItem::Vector(v) => {
                     content.save_state();
                     let gs_key = (opacity_key(v.fill_opacity), opacity_key(v.stroke_opacity));
@@ -951,7 +972,12 @@ pub fn render_pdf(
         }
         content_stream.finish();
 
-        let annotations = write_link_annotations(&mut pdf, &mut alloc, page, &page_ids);
+        let mut annotations = write_link_annotations(&mut pdf, &mut alloc, page, &page_ids);
+        for (a, &spec) in page.attachments().zip(&files.page_specs[page_idx]) {
+            let id = alloc();
+            files.write_annotation(&mut pdf, id, a, spec, page_h);
+            annotations.push(id);
+        }
 
         let mut page_writer = pdf.page(page_id);
         page_writer.parent(pages_id);

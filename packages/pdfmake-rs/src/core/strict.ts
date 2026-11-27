@@ -7,7 +7,6 @@ import { PdfMakeError, type UnknownProperty } from "./errors.js";
  */
 const PDFMAKE_PROPERTIES = new Set([
   // links, positioning and outlines
-  "linkToFile",
   "absolutePosition",
   "relativePosition",
   "outline",
@@ -15,8 +14,6 @@ const PDFMAKE_PROPERTIES = new Set([
   "outlineExpanded",
   "outlineParentId",
   // other elements
-  "attachment",
-  "icon",
   // text and styles
   "fontFeatures",
   "markerColor",
@@ -27,8 +24,6 @@ const PDFMAKE_PROPERTIES = new Set([
   "snakingColumns",
   // document settings
   "patterns",
-  "attachments",
-  "files",
   "version",
   "subset",
   "tagged",

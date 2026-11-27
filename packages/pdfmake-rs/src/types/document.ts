@@ -4,9 +4,9 @@
  * Every document typed with `@types/pdfmake`'s `TDocumentDefinitions` is assignable to
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
- * The engine accepts but does not render yet: `linkToFile`, `absolutePosition`/`relativePosition`,
- * outlines (including `toc.outlines`), attachments, patterns, `fontFeatures`, table cell
- * overlays and `snakingColumns`.
+ * The engine accepts but does not render yet: `absolutePosition`/`relativePosition`, outlines
+ * (including `toc.outlines`), patterns, `fontFeatures`, table cell overlays and
+ * `snakingColumns`.
  */
 
 // ---------------------------------------------------------------- basic values
@@ -466,16 +466,25 @@ export interface ContentTextReference extends ContentBase {
 }
 
 export interface Attachment {
-  /** VFS file name, `data:` URL or URL. */
-  src: string;
+  /** VFS file name, `data:` URL, URL (or `{ url, headers }`), or the bytes. */
+  src: string | { url: string; headers?: Record<string, string> } | Uint8Array | ArrayBuffer;
+  /** File name shown in the viewer (default: the `files` key, or `src`). */
   name?: string;
   description?: string;
+  /** Not listed in the document's attachments (default for `attachment` nodes). */
+  hidden?: boolean;
+  /** `AFRelationship` (default `"Unspecified"`). */
+  relationship?: "Source" | "Data" | "Alternative" | "Supplement" | "Unspecified" | (string & {});
+  /** MIME type (default: the data URL's). */
+  type?: string;
 }
 
-/** File attachment annotation. */
+/** File attachment annotation (an icon area, `width` 7 and `height` 18 by default). */
 export interface ContentAttachment {
   attachment: Attachment | string;
-  icon?: "Push" | "GraphPush" | "Paperclip";
+  icon?: "Push" | "GraphPush" | "GraphPushPin" | "PushPin" | "Paperclip" | "PaperclipTag" | "Graph" | "Tag";
+  width?: number;
+  height?: number;
 }
 
 /** Value of a section page setting: a new value, `"inherit"` (from the previous section) or `null` (document default). */

@@ -10,7 +10,7 @@ import type {
   TVirtualFileSystem,
 } from "../types/index.js";
 import { extractCallbacks } from "./callbackMap.js";
-import { collectResources, type ResourceRefs } from "./resources.js";
+import { collectResources, inlineFileBytes, type ResourceRefs } from "./resources.js";
 import { createUrlResolver, resolveUrl, type UrlResolver } from "./urlResolver.js";
 import { decodeVirtualFile } from "./vfs.js";
 import { reportUnknownProperties } from "./strict.js";
@@ -343,6 +343,7 @@ export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, opt
     ...engine.tableLayouts,
     ...options?.tableLayouts,
   });
+  inlineFileBytes(sanitized);
   return {
     doc: sanitized,
     tableLayouts: sanitizedTableLayouts,

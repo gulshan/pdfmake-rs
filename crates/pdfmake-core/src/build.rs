@@ -31,14 +31,14 @@ use std::sync::Arc;
 
 pub use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
 pub use crate::model::{
-    Alignment, CanvasColor, CanvasDash, CanvasKind, CanvasPoint, CanvasVector, Color, ColorSpec,
-    ContentInput, ContentNode, ContentObject, CornerRadius, Decoration, DecorationStyle, Dimension,
-    DocumentDefinition, DocumentInfo, DynamicContent, Fit, Func, ImageCover, ImageSource,
-    InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin, LineStyle,
-    ListSeparator, ListType, PageBreak, PageBreakBefore, PageMarginsSpec, PageOrientation,
-    PageSize, PageSizeSpec, PdfPermissions, Style, StyleRef, TableDefinition, TableHeights,
-    TableLayoutSpec, TableWidths, Toc, TocItem, VerticalAlignment, Watermark, WatermarkSpec,
-    WordBreak,
+    Alignment, AttachmentRef, CanvasColor, CanvasDash, CanvasKind, CanvasPoint, CanvasVector,
+    Color, ColorSpec, ContentInput, ContentNode, ContentObject, CornerRadius, Decoration,
+    DecorationStyle, Dimension, DocumentDefinition, DocumentInfo, DynamicContent, FileSpec, Fit,
+    Func, ImageCover, ImageSource, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber,
+    LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore,
+    PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec, PdfPermissions, Style, StyleRef,
+    TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem, VerticalAlignment,
+    Watermark, WatermarkSpec, WordBreak,
 };
 pub use crate::{nodes, row};
 
@@ -138,6 +138,12 @@ pub fn page_break() -> Node {
     text("").page_break_after()
 }
 
+/// A file attachment icon (7 x 18 points unless sized with [`Styled::width`] /
+/// [`Styled::height`]): a name from [`DocumentDefinition::attachment`] or a [`FileSpec`].
+pub fn attachment(file: impl Into<AttachmentRef>) -> Node {
+    node(|o| o.attachment = Some(file.into()))
+}
+
 /// A QR code of `data` (5 points per module unless [`Node::qr_fit`]; colored with
 /// [`Styled::background`] and [`Node::foreground`]).
 pub fn qr(data: impl Into<String>) -> Node {
@@ -195,6 +201,64 @@ impl Toc {
     pub fn hide_empty(mut self) -> Self {
         self.hide_empty = Some(true);
         self
+    }
+}
+
+/// Embedded file builder: `FileSpec::bytes(csv, "text/csv").name("data.csv")`.
+impl FileSpec {
+    /// A file from a data URL or a VFS name.
+    pub fn new(src: impl Into<String>) -> Self {
+        Self {
+            src: Some(ImageSource::Url(src.into())),
+            ..Default::default()
+        }
+    }
+    /// A file from its bytes (stored as a data URL) with this MIME type (`""` for none).
+    pub fn bytes(data: impl AsRef<[u8]>, mime_type: &str) -> Self {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(data.as_ref());
+        Self::new(format!("data:{mime_type};base64,{encoded}"))
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn description(mut self, description: impl Into<String>) -> Self {
+        self.description = Some(description.into());
+        self
+    }
+    /// `true`: not listed in the document's attachments.
+    pub fn hidden(mut self, hidden: bool) -> Self {
+        self.hidden = Some(hidden);
+        self
+    }
+    /// `AFRelationship`: `"Source"`, `"Data"`, `"Alternative"`, `"Supplement"` or
+    /// `"Unspecified"` (default).
+    pub fn relationship(mut self, relationship: impl Into<String>) -> Self {
+        self.relationship = Some(relationship.into());
+        self
+    }
+    pub fn mime_type(mut self, mime_type: impl Into<String>) -> Self {
+        self.mime_type = Some(mime_type.into());
+        self
+    }
+}
+
+impl From<&str> for AttachmentRef {
+    fn from(name: &str) -> Self {
+        Self::Name(name.to_string())
+    }
+}
+
+impl From<String> for AttachmentRef {
+    fn from(name: String) -> Self {
+        Self::Name(name)
+    }
+}
+
+impl From<FileSpec> for AttachmentRef {
+    fn from(file: FileSpec) -> Self {
+        Self::File(Box::new(file))
     }
 }
 
@@ -510,6 +574,15 @@ impl Node {
     /// Numbered list item: its number.
     pub fn counter(self, n: i32) -> Self {
         self.with(|o| o.counter = Some(n))
+    }
+
+    /// Attachment icon: `"PushPin"` (the viewer's default), `"Paperclip"`, `"Tag"`, `"Graph"`, …
+    pub fn icon(self, icon: impl Into<String>) -> Self {
+        self.with(|o| o.icon = Some(icon.into()))
+    }
+    /// Image: clicking it opens this attachment.
+    pub fn link_to_file(self, file: impl Into<AttachmentRef>) -> Self {
+        self.with(|o| o.link_to_file = Some(file.into()))
     }
 
     /// QR code: module size `floor(size / modules)`, so the code is at most `size` wide.
@@ -1076,6 +1149,22 @@ impl DocumentDefinition {
     }
     pub fn compress(mut self, on: bool) -> Self {
         self.compress = Some(on);
+        self
+    }
+    /// Embeds a file, listed in the viewer's attachments under its name (default `key`).
+    pub fn file(mut self, key: impl Into<String>, file: FileSpec) -> Self {
+        self.files
+            .get_or_insert_with(NamedList::default)
+            .0
+            .push((key.into(), file));
+        self
+    }
+    /// A named file for [`attachment`] nodes and [`Node::link_to_file`].
+    pub fn attachment(mut self, name: impl Into<String>, file: FileSpec) -> Self {
+        self.attachments
+            .get_or_insert_with(NamedList::default)
+            .0
+            .push((name.into(), file));
         self
     }
     /// Text drawn across every page: `"DRAFT"` or a [`Watermark`].

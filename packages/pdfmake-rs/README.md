@@ -131,8 +131,8 @@ Cancelling with a `signal` rejects with the signal's reason instead.
 
 `createPdf(doc, { strict: true })` rejects before rendering when the document has properties the
 engine ignores; `error.properties` lists each with its path and whether it is `unsupported` (a
-pdfmake feature not rendered yet, such as `patterns`) or `unknown` (often a typo, such as
-`colour`). `strict: "warn"` logs them and renders anyway. Properties inside values that can take
+pdfmake feature not rendered yet; there are none at the moment) or `unknown` (often a typo,
+such as `colour`). `strict: "warn"` logs them and renders anyway. Properties inside values that can take
 several shapes (such as a `header` object) are not checked.
 
 ## Differences from pdfmake
@@ -156,8 +156,7 @@ several shapes (such as a `header` object) are not checked.
 - `addFontContainer({ standardFonts })` is accepted; the AFM data is ignored (the standard fonts
   are built in, in browsers too).
 - With no fonts registered, text is set in Helvetica instead of failing.
-- `canvas`: an ellipse without `r2` uses `r1` (pdfmake fails), a pattern fill is painted with
-  its color, and an aligned canvas with margins is aligned by its own width, as pdfmake after
+- `canvas`: an ellipse without `r2` uses `r1` (pdfmake fails), and an aligned canvas with margins is aligned by its own width, as pdfmake after
   0.3.15 (0.3.15 also subtracts the margins). Like pdfmake, `path` elements use page
   coordinates and a canvas taller than a page is an error.
 - `pageReference` and `textReference` also work in a static `header`, `footer` or
@@ -174,8 +173,7 @@ several shapes (such as a `header` object) are not checked.
 - An outline entry opens at its line (pdfmake opens the top of its page), and closed entries
   with children have a negative `Count`, as the PDF specification asks.
 - `fontFeatures` also accepts `{ liga: false }` and `"-liga"` to turn default features off.
-- Some document features are accepted but not rendered yet; see the header of
-  `src/types/document.ts`.
+- A pattern fill with a pattern the document does not define is painted with its color.
 
 Types are included and do not depend on `@types/pdfmake`; documents typed with
 `@types/pdfmake` are accepted.

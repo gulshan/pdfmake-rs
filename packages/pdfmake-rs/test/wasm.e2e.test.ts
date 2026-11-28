@@ -93,6 +93,29 @@ describe.skipIf(!built)("wasm end-to-end", () => {
     expect(pdf).toContain("2 w"); // 2pt outer lines
   });
 
+  it("paints pattern fills, also from table layout callbacks", async () => {
+    const doc = {
+      compress: false,
+      patterns: {
+        stripes: { boundingBox: [1, 1, 4, 4], xStep: 3, yStep: 3, pattern: "1 w 0 1 m 4 5 l s" },
+      },
+      content: [
+        { text: "bg", background: ["stripes", "red"] },
+        {
+          table: { body: [["a", { text: "b", overlayPattern: ["stripes", "blue"], overlayOpacity: 0.5 }]] },
+          layout: {
+            fillColor: (_row: number, _node: unknown, col: number) => (col === 0 ? ["stripes", "lime"] : null),
+          },
+        },
+      ],
+    } as never;
+    const pdf = latin1(await pdfMake.createPdf(doc).getBuffer());
+    expect(pdf.match(/\/PatternType 1/g)).toHaveLength(1);
+    expect(pdf).toContain("1 0 0 /Tp1 scn"); // text background
+    expect(pdf).toContain("0 1 0 /Tp1 scn"); // layout callback
+    expect(pdf).toContain("0 0 1 /Tp1 scn"); // overlay
+  });
+
   it("applies pageBreakBefore (pdfmake 0.3 node queries)", async () => {
     const doc = {
       compress: false,

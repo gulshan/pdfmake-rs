@@ -26,7 +26,10 @@ export interface UnknownProperty {
   path: string;
   /** The property name (last part of `path`). */
   property: string;
-  /** `unsupported`: a pdfmake property the engine does not render yet; `unknown`: not a pdfmake property. */
+  /**
+   * `unsupported`: a pdfmake property the engine does not render yet (none at the moment);
+   * `unknown`: not a pdfmake property.
+   */
   kind: "unsupported" | "unknown";
 }
 

@@ -163,14 +163,15 @@ pub trait CallbackResolver {
     }
 
     /// Evaluates a color table layout callback (e.g. `hLineColor`, `fillColor`).
-    /// `Ok(None)` means "no color" (the line or fill is not drawn).
+    /// `Ok(None)` means "no color" (the line or fill is not drawn); `fillColor` may also
+    /// return a pattern fill.
     fn resolve_table_color(
         &self,
         _cb_id: CallbackId,
         _index: usize,
         _node: &TableNodeInfo,
         _col_index: Option<usize>,
-    ) -> Result<Option<String>, PdfMakeError> {
+    ) -> Result<Option<crate::model::ColorSpec>, PdfMakeError> {
         Ok(None)
     }
 

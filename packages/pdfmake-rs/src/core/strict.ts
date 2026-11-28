@@ -2,16 +2,10 @@
 import { PdfMakeError, type UnknownProperty } from "./errors.js";
 
 /**
- * pdfmake 0.3 properties the engine accepts but does not render yet (see the header of
- * `types/document.ts`); any other ignored property is reported as unknown (often a typo).
+ * pdfmake 0.3 properties the engine accepts but does not render yet (none at the moment);
+ * any other ignored property is reported as unknown (often a typo).
  */
-const PDFMAKE_PROPERTIES = new Set([
-  // tables and columns
-  "overlayPattern",
-  "overlayOpacity",
-  // document settings
-  "patterns",
-]);
+const PDFMAKE_PROPERTIES = new Set<string>();
 
 /** Most properties listed in an error message; `PdfMakeError.properties` has all of them. */
 const MESSAGE_LIMIT = 10;

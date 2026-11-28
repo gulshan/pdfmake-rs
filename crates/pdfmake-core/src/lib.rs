@@ -31,9 +31,10 @@ pub use model::{
     DocumentInfo, DynamicContent, FileSpec, Fit, FontFeatures, Func, ImageCover, ImageSource,
     InfoValue, InheritKeyword, Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle,
     LayoutNumber, LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak,
-    PageBreakBefore, PageMargins, PageOrientation, PageSize, PdfPermissions, Position, Style,
-    StyleNames, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc,
-    TocItem, UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
+    PageBreakBefore, PageMargins, PageOrientation, PageSize, PatternDefinition, PdfPermissions,
+    Position, Style, StyleNames, StyleRef, TableDefinition, TableHeights, TableLayoutSpec,
+    TableWidths, Toc, TocItem, UnbreakableOverflowPolicy, VerticalAlignment, Watermark,
+    WatermarkSpec, WordBreak,
 };
 pub use standard_fonts::StandardFont;
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};

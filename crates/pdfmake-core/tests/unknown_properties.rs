@@ -10,7 +10,7 @@ fn reports_paths_of_unknown_properties() {
         "content": [
             "plain",
             { "text": "placed", "absolutePosition": { "x": 1, "y": 2 }, "bold": true },
-            { "stack": [{ "text": "a", "overlayPattern": "dots", "fontFeatures": ["smcp"] }, { "text": "ok", "colour": "red" }] },
+            { "stack": [{ "text": "a", "fontFeatures": ["smcp"] }, { "text": "ok", "colour": "red" }] },
             { "table": { "body": [[{ "text": "cell", "verticalAlignment": "middle" }]] } },
             { "ul": ["a"], "type": "square" }
         ]
@@ -18,11 +18,7 @@ fn reports_paths_of_unknown_properties() {
     assert_eq!(
         unknown_properties(doc).unwrap(),
         // serde_json objects iterate in key order
-        [
-            "content[2].stack[0].overlayPattern",
-            "content[2].stack[1].colour",
-            "styles.header.fontSze",
-        ]
+        ["content[2].stack[1].colour", "styles.header.fontSze",]
     );
 }
 

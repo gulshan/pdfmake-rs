@@ -2,7 +2,7 @@ use std::cell::RefCell;
 
 use js_sys::{Function, Object, Reflect};
 use pdfmake_core::callbacks::{CallbackResolver, PageBreakContext, TableNodeInfo};
-use pdfmake_core::model::{CallbackId, ContentNode, LineStyle, PageSize};
+use pdfmake_core::model::{CallbackId, ColorSpec, ContentNode, LineStyle, PageSize};
 use pdfmake_core::PdfMakeError;
 use serde::Serialize;
 use wasm_bindgen::JsValue;
@@ -199,7 +199,7 @@ impl CallbackResolver for JsCallbackResolver {
         index: usize,
         node: &TableNodeInfo,
         col_index: Option<usize>,
-    ) -> Result<Option<String>, PdfMakeError> {
+    ) -> Result<Option<ColorSpec>, PdfMakeError> {
         let res = self.call_trampoline(
             cb_id,
             &TablePayload {
@@ -209,7 +209,11 @@ impl CallbackResolver for JsCallbackResolver {
                 col_index,
             },
         )?;
-        Ok(res.as_string())
+        // A color string, or a pattern fill `[name, color]`.
+        if let Some(s) = res.as_string() {
+            return Ok(Some(ColorSpec::parse(&s)));
+        }
+        Ok(serde_wasm_bindgen::from_value(res).ok())
     }
 
     fn resolve_table_line_style(

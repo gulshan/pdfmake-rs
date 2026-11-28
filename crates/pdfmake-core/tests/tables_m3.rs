@@ -3,7 +3,7 @@ use std::collections::HashMap;
 
 use pdfmake_core::layout::{layout_document, layout_document_with, LayoutOptions};
 use pdfmake_core::{
-    CallbackId, CallbackResolver, ContentNode, CreatePdfOptions, DocumentDefinition,
+    CallbackId, CallbackResolver, ColorSpec, ContentNode, CreatePdfOptions, DocumentDefinition,
     InlineTableLayout, NoopCallbackResolver, PageBreakContext, PageSize, PdfMake, PdfMakeError,
     TableNodeInfo,
 };
@@ -226,8 +226,8 @@ impl CallbackResolver for TestResolver {
         index: usize,
         _node: &TableNodeInfo,
         _col_index: Option<usize>,
-    ) -> Result<Option<String>, PdfMakeError> {
-        Ok(index.is_multiple_of(2).then(|| "#ff0000".to_string()))
+    ) -> Result<Option<ColorSpec>, PdfMakeError> {
+        Ok(index.is_multiple_of(2).then(|| ColorSpec::parse("#ff0000")))
     }
 }
 

@@ -2,8 +2,7 @@
 //! paths pdfkit draws for each vector type (`rect`, `ellipse`, `line`, `polyline`, `path`).
 
 use crate::model::{
-    CanvasColor, CanvasDash, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap,
-    LineJoin,
+    CanvasDash, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap, LineJoin,
 };
 
 /// pdfkit `dash(length, { space: space || length, phase })` as `([dash, gap], phase)`;
@@ -25,10 +24,42 @@ pub enum PathOp {
     Close,
 }
 
+/// A fill color, or a document `patterns` entry painted in a color.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Fill {
+    pub color: Color,
+    pub pattern: Option<std::rc::Rc<str>>,
+}
+
+impl Fill {
+    pub fn solid(color: Color) -> Self {
+        Self {
+            color,
+            pattern: None,
+        }
+    }
+
+    /// A color or pattern fill; `None` for a value that is not a color.
+    pub fn from_spec(spec: &ColorSpec) -> Option<Self> {
+        match spec.pattern() {
+            Some((name, color)) => Some(Self {
+                color,
+                pattern: Some(name.into()),
+            }),
+            None => spec.color().map(Self::solid),
+        }
+    }
+}
+
 /// Fill of a vector.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Paint {
     Solid(Color),
+    /// A tiling pattern painted in a color.
+    Pattern {
+        color: Color,
+        name: std::rc::Rc<str>,
+    },
     /// Axial gradient from `(x1, y1)` to `(x2, y2)` (top-down), stops evenly spaced.
     LinearGradient {
         x1: f32,
@@ -171,10 +202,15 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
     // pdfmake: fill and stroke when both colors are set, fill with only `color` (or a
     // gradient), otherwise stroke with `lineColor` (black by default).
     let fill = gradient.or_else(|| {
-        v.color
-            .as_ref()
-            .and_then(CanvasColor::fill)
-            .map(Paint::Solid)
+        let c = v.color.as_ref()?;
+        let color = c.fill()?;
+        Some(match c.pattern_name() {
+            Some(name) => Paint::Pattern {
+                color,
+                name: name.into(),
+            },
+            None => Paint::Solid(color),
+        })
     });
     let stroke = match (&fill, set(&v.line_color)) {
         (Some(_), Some(c)) => Some(color(c)),

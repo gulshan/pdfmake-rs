@@ -36,9 +36,9 @@ pub use crate::model::{
     DecorationStyle, Dimension, DocumentDefinition, DocumentInfo, DynamicContent, FileSpec, Fit,
     Func, ImageCover, ImageSource, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber,
     LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore,
-    PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec, PdfPermissions, Style, StyleRef,
-    TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem, VerticalAlignment,
-    Watermark, WatermarkSpec, WordBreak,
+    PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec, PatternDefinition, PdfPermissions,
+    Style, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem,
+    VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
 };
 pub use crate::{nodes, row};
 
@@ -508,6 +508,13 @@ pub trait Styled: Sized {
     }
     fn fill_opacity(self, opacity: f32) -> Self {
         self.with(|o| o.fill_opacity = Some(opacity))
+    }
+    /// Table cell: the document pattern `name` in `color`, painted over the cell.
+    fn overlay_pattern(self, name: impl Into<String>, color: impl Into<String>) -> Self {
+        self.with(|o| o.overlay_pattern = Some(ColorSpec::pattern_fill(name, color)))
+    }
+    fn overlay_opacity(self, opacity: f32) -> Self {
+        self.with(|o| o.overlay_opacity = Some(opacity))
     }
     /// Cell borders: `[left, top, right, bottom]`.
     fn border(self, sides: [bool; 4]) -> Self {
@@ -1137,6 +1144,14 @@ impl DocumentDefinition {
         self.images
             .get_or_insert_with(Default::default)
             .insert(name.into(), ImageSource::Url(src.into()));
+        self
+    }
+
+    /// A tiling pattern, used as `ColorSpec::pattern_fill(name, color)`.
+    pub fn pattern(mut self, name: impl Into<String>, pattern: PatternDefinition) -> Self {
+        self.patterns
+            .get_or_insert_with(Default::default)
+            .insert(name.into(), pattern);
         self
     }
 

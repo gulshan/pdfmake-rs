@@ -4,7 +4,7 @@
 use std::rc::Rc;
 
 use super::canvas::dash_pattern;
-use super::{LayoutEngine, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
+use super::{Fill, LayoutEngine, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
 use crate::callbacks::{CallbackResolver, TableNodeInfo};
 use crate::model::{
     Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Dimension,
@@ -67,8 +67,8 @@ impl TableStyler<'_> {
             Some(LayoutColor::Callback(cb)) => Ok(self
                 .callbacks
                 .resolve_table_color(CallbackId(cb.cb_id), idx, node, col)?
-                .as_deref()
-                .and_then(Color::parse)),
+                .as_ref()
+                .and_then(ColorSpec::color)),
             Some(LayoutColor::Fn(f)) => Ok(f(idx, node, col)),
         }
     }
@@ -165,10 +165,18 @@ impl TableStyler<'_> {
         }
     }
 
-    fn fill_color(&self, row: usize, node: &TableNodeInfo, col: usize) -> Res<Option<Color>> {
+    fn fill_color(&self, row: usize, node: &TableNodeInfo, col: usize) -> Res<Option<Fill>> {
         match self.layout {
-            LayoutRef::Native(l) => Ok(l.fill_color(row, node, col)),
-            LayoutRef::Inline(s) => self.color(s.fill_color.as_ref(), row, node, Some(col), None),
+            LayoutRef::Native(l) => Ok(l.fill_color(row, node, col).map(Fill::solid)),
+            LayoutRef::Inline(s) => match s.fill_color.as_ref() {
+                Some(LayoutColor::Static(spec)) => Ok(spec.as_ref().and_then(Fill::from_spec)),
+                Some(LayoutColor::Callback(cb)) => Ok(self
+                    .callbacks
+                    .resolve_table_color(CallbackId(cb.cb_id), row, node, Some(col))?
+                    .as_ref()
+                    .and_then(Fill::from_spec)),
+                v => Ok(self.color(v, row, node, Some(col), None)?.map(Fill::solid)),
+            },
         }
     }
 
@@ -425,6 +433,10 @@ pub(super) struct TableCtx<'a> {
     h_dash: Vec<Dash>,
     v_dash: Vec<Dash>,
     min_heights: Vec<f32>,
+    dont_break: bool,
+    /// Per page, where the table's cell fills go: below everything the table drew there
+    /// (pdfmake inserts fills at the page's background index).
+    fill_base: std::cell::RefCell<std::collections::HashMap<usize, usize>>,
 }
 
 struct Prep<'a> {
@@ -702,6 +714,8 @@ impl<'a> LayoutEngine<'a> {
             h_dash,
             v_dash,
             min_heights,
+            dont_break,
+            fill_base: Default::default(),
         });
 
         let table_snap = self.snapshot();
@@ -765,6 +779,7 @@ impl<'a> LayoutEngine<'a> {
                         self.table_stack.pop();
                     }
                     self.restore(&table_snap);
+                    ctx.fill_base.borrow_mut().clear();
                     self.flow_break()?;
                     restarted = true;
                     continue 'table;
@@ -990,40 +1005,78 @@ impl<'a> LayoutEngine<'a> {
 
         // Fill
         let fill = match a.obj.and_then(|o| o.fill_color.as_ref()) {
-            Some(s) => s.color(),
+            Some(s) => Fill::from_spec(s),
             None => ctx.styler.fill_color(a.row, &ctx.node, a.col)?,
         };
-        if let Some(color) = fill {
+        // pdfmake's fill (and overlay) rectangle: from the middle of the cell's left and top
+        // lines to the middle of its right and bottom lines (whole lines with dontBreakRows; a
+        // first or last column without its own right line reaches across it).
+        let default_border = ctx.styler.default_border();
+        let raw = a.obj.and_then(|o| o.border).unwrap_or([default_border; 4]);
+        let cols = ctx.col_x.len() - 1;
+        let left_line =
+            raw[0] || (a.col > 0 && ctx.grid.side_drawn_by(a.row, a.col - 1, 2, default_border));
+        let right_line =
+            raw[2] || (c_end < cols && ctx.grid.side_drawn_by(a.row, c_end, 0, default_border));
+        let (wl, wr) = (ctx.vlw[a.col], ctx.vlw[c_end]);
+        let (wt, wb) = (ctx.hlw[top_line], ctx.hlw[r_end]);
+        let half = if ctx.dont_break { 1.0 } else { 0.5 };
+        let fx0 = x0 + if left_line { wl * half } else { 0.0 };
+        let fx1 = x1
+            + if (a.col == 0 || c_end == cols) && !right_line {
+                wr
+            } else if right_line {
+                wr / 2.0
+            } else {
+                0.0
+            };
+        let fill_rects: Vec<(usize, f32, f32)> = frags
+            .iter()
+            .enumerate()
+            .map(|(i, &(p, y0, y1))| {
+                let top = if ctx.dont_break {
+                    y0 + if i == 0 { wt } else { 0.0 }
+                } else if i == 0 {
+                    y0 + wt / 2.0
+                } else if ctx.header_rows > 0 {
+                    y0 - wt / 2.0
+                } else {
+                    y0
+                };
+                (p, top, y1 + wb * half)
+            })
+            .collect();
+        if let Some(Fill { color, pattern }) = fill {
             let opacity = match a.obj.and_then(|o| o.fill_opacity) {
                 Some(o) => o,
                 None => ctx.styler.fill_opacity(a.row, &ctx.node, a.col)?,
             }
             .clamp(0.0, 1.0);
-            for &(p, y0, y1) in &frags {
+            for &(p, y0, y1) in &fill_rects {
                 if y1 <= y0 {
                     continue;
                 }
-                let idx = p
+                let row_start = p
                     .checked_sub(top.0)
                     .and_then(|i| item_lens.get(i).copied())
-                    .unwrap_or(0)
+                    .unwrap_or(0);
+                let idx = (*ctx.fill_base.borrow_mut().entry(p).or_insert(row_start))
                     .min(self.pages[p].items.len());
                 self.pages[p].items.insert(
                     idx,
                     PageItem::Rect(PositionedRect {
-                        x: x0,
+                        x: fx0,
                         y: y0,
-                        width: x1 - x0,
+                        width: fx1 - fx0,
                         height: y1 - y0,
                         color,
                         opacity,
+                        pattern: pattern.clone(),
                     }),
                 );
             }
         }
-
         // Borders: [left, top, right, bottom]
-        let default_border = ctx.styler.default_border();
         let mut flags = a.obj.and_then(|o| o.border).unwrap_or([default_border; 4]);
         // Shared edges are drawn once: by the cell above (its bottom) / to the left (its right),
         // unless this row starts a page.
@@ -1057,36 +1110,66 @@ impl<'a> LayoutEngine<'a> {
         let cr = pick(2, ctx.v_colors[c_end]).filter(|_| flags[2] && wr > 0.0);
         let cb = pick(3, ctx.h_colors[r_end]).filter(|_| flags[3] && wb > 0.0);
 
+        // pdfmake `overlayPattern`: painted over the cell's content and its top and left lines;
+        // the right and bottom lines are drawn after it.
+        let overlay = a
+            .obj
+            .and_then(|o| o.overlay_pattern.as_ref())
+            .and_then(Fill::from_spec)
+            .map(|f| {
+                let opacity = a.obj.and_then(|o| o.overlay_opacity).unwrap_or(1.0);
+                (f, opacity.clamp(0.0, 1.0))
+            });
         let n = frags.len();
         for (i, &(p, y0, y1)) in frags.iter().enumerate() {
             let last = i + 1 == n;
             let v_bottom = if last { y1 + wb } else { y1 };
             let items = &mut self.pages[p].items;
-            let mut line =
-                |x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color, dash: Dash| {
-                    items.push(PageItem::Line(PositionedLine {
-                        x1,
-                        y1,
-                        x2,
-                        y2,
-                        width,
-                        color,
-                        dash,
-                    }));
-                };
+            let line = |items: &mut Vec<PageItem>,
+                        x1: f32,
+                        y1: f32,
+                        x2: f32,
+                        y2: f32,
+                        width: f32,
+                        color: Color,
+                        dash: Dash| {
+                items.push(PageItem::Line(PositionedLine {
+                    x1,
+                    y1,
+                    x2,
+                    y2,
+                    width,
+                    color,
+                    dash,
+                }));
+            };
             let (dt, db) = (ctx.h_dash[top_line], ctx.h_dash[r_end]);
             let (dl, dr) = (ctx.v_dash[a.col], ctx.v_dash[c_end]);
             if let Some(c) = ct {
-                line(x0, y0 + wt / 2.0, x1 + wr, y0 + wt / 2.0, wt, c, dt);
-            }
-            if let Some(c) = cb {
-                line(x0, y1 + wb / 2.0, x1 + wr, y1 + wb / 2.0, wb, c, db);
+                line(items, x0, y0 + wt / 2.0, x1 + wr, y0 + wt / 2.0, wt, c, dt);
             }
             if let Some(c) = cl {
-                line(x0 + wl / 2.0, y0, x0 + wl / 2.0, v_bottom, wl, c, dl);
+                line(items, x0 + wl / 2.0, y0, x0 + wl / 2.0, v_bottom, wl, c, dl);
+            }
+            if let Some((Fill { color, pattern }, opacity)) = &overlay {
+                let (_, fy0, fy1) = fill_rects[i];
+                if fy1 > fy0 {
+                    items.push(PageItem::Rect(PositionedRect {
+                        x: fx0,
+                        y: fy0,
+                        width: fx1 - fx0,
+                        height: fy1 - fy0,
+                        color: *color,
+                        opacity: *opacity,
+                        pattern: pattern.clone(),
+                    }));
+                }
             }
             if let Some(c) = cr {
-                line(x1 + wr / 2.0, y0, x1 + wr / 2.0, v_bottom, wr, c, dr);
+                line(items, x1 + wr / 2.0, y0, x1 + wr / 2.0, v_bottom, wr, c, dr);
+            }
+            if let Some(c) = cb {
+                line(items, x0, y1 + wb / 2.0, x1 + wr, y1 + wb / 2.0, wb, c, db);
             }
         }
         Ok(())

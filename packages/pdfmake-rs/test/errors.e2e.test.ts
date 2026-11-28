@@ -90,22 +90,19 @@ describe.skipIf(!built)("errors", async () => {
 
   it("rejects or warns about ignored properties with the strict option", async () => {
     const doc = {
-      patterns: {},
-      content: [
-        { table: { body: [[{ text: "x", overlayPattern: ["p", "red"] }]] } },
-        { text: "a", colour: "red" },
-      ],
+      patternz: {},
+      content: [{ table: { body: [[{ text: "x", overlayPatern: ["p", "red"] }]] } }, { text: "a", colour: "red" }],
     } as never;
     const error = await caught(() => node.render(doc, { strict: true }));
     expect(error.code).toBe("UNKNOWN_PROPERTIES");
     expect(error.properties).toEqual([
       {
-        path: "content[0].table.body[0][0].overlayPattern",
-        property: "overlayPattern",
-        kind: "unsupported",
+        path: "content[0].table.body[0][0].overlayPatern",
+        property: "overlayPatern",
+        kind: "unknown",
       },
       { path: "content[1].colour", property: "colour", kind: "unknown" },
-      { path: "patterns", property: "patterns", kind: "unsupported" },
+      { path: "patternz", property: "patternz", kind: "unknown" },
     ]);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});

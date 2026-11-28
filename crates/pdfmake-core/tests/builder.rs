@@ -181,7 +181,8 @@ fn table_layout_closures() {
     assert!(lines
         .iter()
         .all(|l| l.width == 2.0 && l.color == Color::rgb(255, 0, 0)));
-    let fills: Vec<_> = page.rects().collect();
+    let mut fills: Vec<_> = page.rects().collect();
+    fills.sort_by(|a, b| a.y.total_cmp(&b.y));
     assert_eq!(fills.len(), 2, "rows 0 and 2 are filled");
     // Row 2 has a minimum height of 40 from `heights_fn`.
     assert!(

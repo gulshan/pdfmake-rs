@@ -1,0 +1,47 @@
+{
+  "patterns": {
+    "stripe45d": { "boundingBox": [1, 1, 4, 4], "xStep": 3, "yStep": 3, "pattern": "1 w 0 1 m 4 5 l s 2 0 m 5 3 l s" },
+    "dots": { "boundingBox": [0, 0, 6, 6], "xStep": 6, "yStep": 6, "pattern": "2 2 2 2 re f" }
+  },
+  "styles": { "hatched": { "background": ["dots", "#cc6600"] } },
+  "content": [
+    { "text": "Text background pattern", "background": ["stripe45d", "gray"], "fontSize": 20 },
+    { "text": ["Inline ", { "text": "dotted", "style": "hatched" }, " background"], "fontSize": 16 },
+    {
+      "canvas": [
+        { "type": "rect", "x": 0, "y": 10, "w": 200, "h": 60, "color": ["stripe45d", "blue"] },
+        { "type": "ellipse", "x": 300, "y": 40, "r1": 60, "r2": 30, "color": ["dots", "red"], "lineColor": "black" },
+        { "type": "rect", "x": 400, "y": 10, "w": 100, "h": 60, "color": ["stripe45d", "green"], "fillOpacity": 0.5 }
+      ]
+    },
+    {
+      "margin": [0, 20, 0, 0],
+      "table": {
+        "widths": ["*", "*", "*"],
+        "body": [
+          [
+            { "text": "Pattern fill", "fillColor": ["stripe45d", "#999999"] },
+            { "text": "Fill and overlay", "fillColor": "blue", "fillOpacity": 0.15, "overlayPattern": ["stripe45d", "gray"], "overlayOpacity": 0.5 },
+            { "text": "Overlay only", "overlayPattern": ["dots", "red"] }
+          ],
+          [
+            { "text": "Opaque overlay", "fillColor": "yellow", "overlayPattern": ["stripe45d", "black"] },
+            { "text": "Plain" },
+            { "text": "Overlay with a color", "overlayPattern": "#00ff00", "overlayOpacity": 0.3 }
+          ]
+        ]
+      }
+    },
+    {
+      "pageBreak": "before",
+      "table": {
+        "body": [[{ "text": "Patterns on a second page", "fillColor": ["dots", "purple"] }]]
+      },
+      "layout": { "fillColor": ["stripe45d", "orange"] }
+    },
+    {
+      "table": { "body": [["Layout pattern fill", "second cell"]] },
+      "layout": { "fillColor": ["stripe45d", "orange"] }
+    }
+  ]
+}

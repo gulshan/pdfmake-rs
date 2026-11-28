@@ -3,7 +3,7 @@ mod references;
 pub mod shaping;
 mod table;
 
-pub use canvas::{Paint, PathOp, PositionedVector};
+pub use canvas::{Fill, Paint, PathOp, PositionedVector};
 
 use std::cell::RefCell;
 use std::collections::{HashMap, HashSet};
@@ -42,7 +42,7 @@ pub struct ResolvedStyle {
     pub bold: bool,
     pub italics: bool,
     pub color: Color,
-    pub background: Option<Color>,
+    pub background: Option<Fill>,
     pub alignment: Alignment,
     pub line_height: f32,
     pub character_spacing: f32,
@@ -141,7 +141,7 @@ impl ResolvedStyle {
             self.color = c;
         }
         if let Some(ref bg) = style.background {
-            self.background = bg.color();
+            self.background = Fill::from_spec(bg);
         }
         if let Some(alignment) = style.alignment {
             self.alignment = alignment;
@@ -255,8 +255,8 @@ impl ResolvedStyle {
         if let Some(c) = obj.color.as_ref().and_then(ColorSpec::color) {
             self.color = c;
         }
-        if let Some(bg_str) = obj.background_color() {
-            self.background = Color::parse(bg_str);
+        if let Some(bg) = obj.background_fill() {
+            self.background = Fill::from_spec(&bg);
         }
         if let Some(alignment) = obj.alignment {
             self.alignment = alignment;
@@ -305,7 +305,7 @@ pub struct PositionedSpan {
     pub font_style: FontStyle,
     pub font_size: f32,
     pub color: Color,
-    pub background: Option<Color>,
+    pub background: Option<Fill>,
     pub decoration: Option<Decoration>,
     pub decoration_style: DecorationStyle,
     pub decoration_color: Color,
@@ -347,6 +347,8 @@ pub struct PositionedRect {
     pub height: f32,
     pub color: Color,
     pub opacity: f32,
+    /// A document `patterns` entry painted in `color`.
+    pub pattern: Option<Rc<str>>,
 }
 
 /// A placed image/SVG; `y` is the top edge (top-down coordinates in PDF points).
@@ -2563,6 +2565,7 @@ impl<'a> LayoutEngine<'a> {
                         height: size,
                         color,
                         opacity: 1.0,
+                        pattern: None,
                     }));
                 }
                 MarkerKind::Text(text) => {
@@ -2994,7 +2997,7 @@ impl<'a> LayoutEngine<'a> {
                         font_style: style.font_style(),
                         font_size: style.font_size,
                         color: style.color,
-                        background: style.background,
+                        background: style.background.clone(),
                         decoration: style.decoration,
                         decoration_style: style.decoration_style.unwrap_or(DecorationStyle::Solid),
                         decoration_color: style.decoration_color.unwrap_or(style.color),

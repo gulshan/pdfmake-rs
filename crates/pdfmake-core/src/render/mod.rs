@@ -1,6 +1,7 @@
 mod files;
 mod meta;
 mod outline;
+mod patterns;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
@@ -681,6 +682,7 @@ pub fn render_pdf(
             .stroking_alpha(stroke as f32 / 1000.0);
     }
     let mut pattern_count = 0usize;
+    let mut tiling = patterns::TilingPatterns::new(doc.patterns.as_ref(), compress);
     if let Some(ref info) = doc.info {
         meta::write_info(&mut pdf, &mut alloc, info);
     }
@@ -724,6 +726,7 @@ pub fn render_pdf(
         let page_h = page.size.height;
         // Gradient fills of canvas vectors on this page: (resource name, pattern).
         let mut page_patterns: Vec<(String, Ref)> = Vec::new();
+        tiling.page.clear();
 
         let mut content = Content::new();
         // Graphics state set outside `q`/`Q` in this content stream.
@@ -765,7 +768,8 @@ pub fn render_pdf(
                     if let Some((name, _)) = gs_map.get(&opacity_key(r.opacity)) {
                         content.set_parameters(Name(name.as_bytes()));
                     }
-                    content.set_fill_rgb(r.color.r, r.color.g, r.color.b);
+                    let pattern = r.pattern.as_deref();
+                    tiling.set_fill(&mut content, r.color, pattern, &mut pdf, &mut alloc, page_h);
                     content.rect(r.x, page_h - r.y - r.height, r.width, r.height);
                     content.fill_nonzero();
                     content.restore_state();
@@ -838,6 +842,17 @@ pub fn render_pdf(
                         Some(Paint::Solid(c)) => {
                             content.set_fill_rgb(c.r, c.g, c.b);
                         }
+                        Some(Paint::Pattern { color, name }) => {
+                            let name = Some(&**name);
+                            tiling.set_fill(
+                                &mut content,
+                                *color,
+                                name,
+                                &mut pdf,
+                                &mut alloc,
+                                page_h,
+                            );
+                        }
                         Some(Paint::LinearGradient {
                             x1,
                             y1,
@@ -894,10 +909,18 @@ pub fn render_pdf(
             };
             let pdf_y = page_h - span.y_baseline;
 
-            if let Some(bg) = span.background {
+            if let Some(ref bg) = span.background {
                 let rect_y = pdf_y - (span.height - span.ascender);
                 content.save_state();
-                content.set_fill_rgb(bg.r, bg.g, bg.b);
+                let pattern = bg.pattern.as_deref();
+                tiling.set_fill(
+                    &mut content,
+                    bg.color,
+                    pattern,
+                    &mut pdf,
+                    &mut alloc,
+                    page_h,
+                );
                 content.rect(span.x, rect_y, span.width, span.height);
                 content.fill_nonzero();
                 content.restore_state();
@@ -1016,12 +1039,19 @@ pub fn render_pdf(
             }
             gs_dict.finish();
         }
-        if !page_patterns.is_empty() {
+        if !page_patterns.is_empty() || !tiling.page.is_empty() {
             let mut patterns = resources.patterns();
-            for (name, pattern) in &page_patterns {
+            for (name, pattern) in page_patterns.iter().chain(&tiling.page) {
                 patterns.pair(Name(name.as_bytes()), *pattern);
             }
             patterns.finish();
+        }
+        if !tiling.page.is_empty() {
+            resources
+                .color_spaces()
+                .insert(Name(patterns::PATTERN_SPACE.as_bytes()))
+                .array()
+                .items([Name(b"Pattern"), Name(b"DeviceRGB")]);
         }
         let page_images: BTreeSet<usize> = page.images().map(|i| i.image).collect();
         if !page_images.is_empty() {

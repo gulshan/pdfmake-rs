@@ -3,8 +3,6 @@
  *
  * Every document typed with `@types/pdfmake`'s `TDocumentDefinitions` is assignable to
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
- *
- * The engine accepts but does not render yet: patterns and table cell overlays.
  */
 
 // ---------------------------------------------------------------- basic values
@@ -261,6 +259,7 @@ export interface TableCellProperties {
   /** `[left, top, right, bottom]`. */
   border?: [boolean, boolean, boolean, boolean];
   borderColor?: [Color, Color, Color, Color];
+  /** A pattern fill painted over the cell and its content. */
   overlayPattern?: PatternFill;
   overlayOpacity?: number | null;
   verticalAlignment?: "top" | "middle" | "bottom";
@@ -377,7 +376,7 @@ export interface CanvasLineElement {
 }
 
 export interface CanvasFilledElement {
-  /** Fill color. pdfmake-rs paints a pattern fill with its color (patterns are not rendered yet). */
+  /** Fill color, or a pattern fill. */
   color?: Color | PatternFill;
   fillOpacity?: number;
   /** Horizontal gradient with evenly spaced colors (`rect` and `ellipse`). */
@@ -600,10 +599,13 @@ export interface Watermark {
   italics?: boolean;
 }
 
+/** A tiling pattern, drawn in the color of each `[name, color]` fill that uses it. */
 export interface Pattern {
+  /** `[left, bottom, right, top]` of one cell. */
   boundingBox: [number, number, number, number];
   xStep: number;
   yStep: number;
+  /** PDF path operators, such as `"1 w 0 1 m 4 5 l s"` (y grows downwards). */
   pattern: string;
 }
 

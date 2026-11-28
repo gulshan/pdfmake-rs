@@ -194,6 +194,12 @@ keyword_enum! {
 pub enum ColorSpec {
     Rgb(Color),
     Raw(String),
+    /// `[patternName, color]`: a document `patterns` entry painted in a color (canvas
+    /// `color`, text `background`, cell `fillColor` and `overlayPattern`).
+    Pattern {
+        name: String,
+        color: String,
+    },
 }
 
 impl ColorSpec {
@@ -205,7 +211,23 @@ impl ColorSpec {
     pub fn color(&self) -> Option<Color> {
         match self {
             Self::Rgb(c) => Some(*c),
-            Self::Raw(_) => None,
+            Self::Raw(_) | Self::Pattern { .. } => None,
+        }
+    }
+
+    /// A pattern fill: the pattern name and its color (`None` for an invalid color).
+    pub fn pattern(&self) -> Option<(&str, Color)> {
+        match self {
+            Self::Pattern { name, color } => Some((name, Color::parse(color)?)),
+            _ => None,
+        }
+    }
+
+    /// A pattern fill `[name, color]`.
+    pub fn pattern_fill(name: impl Into<String>, color: impl Into<String>) -> Self {
+        Self::Pattern {
+            name: name.into(),
+            color: color.into(),
         }
     }
 
@@ -219,6 +241,7 @@ impl ColorSpec {
         match self {
             Self::Rgb(c) => c.to_hex(),
             Self::Raw(s) => s.clone(),
+            Self::Pattern { color, .. } => color.clone(),
         }
     }
 }
@@ -247,7 +270,10 @@ impl From<String> for ColorSpec {
 #[cfg(feature = "serde")]
 impl Serialize for ColorSpec {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        s.serialize_str(&self.to_css())
+        match self {
+            Self::Pattern { name, color } => [name, color].serialize(s),
+            _ => s.serialize_str(&self.to_css()),
+        }
     }
 }
 
@@ -255,10 +281,10 @@ impl Serialize for ColorSpec {
 impl<'de> Deserialize<'de> for ColorSpec {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         struct V;
-        impl serde::de::Visitor<'_> for V {
+        impl<'v> serde::de::Visitor<'v> for V {
             type Value = ColorSpec;
             fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-                f.write_str("a color string")
+                f.write_str("a color string or [pattern name, color]")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ColorSpec, E> {
                 Ok(ColorSpec::parse(v))
@@ -266,8 +292,24 @@ impl<'de> Deserialize<'de> for ColorSpec {
             fn visit_string<E: serde::de::Error>(self, v: String) -> Result<ColorSpec, E> {
                 Ok(ColorSpec::from(v))
             }
+            fn visit_seq<A: serde::de::SeqAccess<'v>>(
+                self,
+                mut seq: A,
+            ) -> Result<ColorSpec, A::Error> {
+                use serde::de::Error;
+                let name: String = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(0, &self))?;
+                let color: String = seq
+                    .next_element()?
+                    .ok_or_else(|| A::Error::invalid_length(1, &self))?;
+                if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                    return Err(A::Error::invalid_length(3, &self));
+                }
+                Ok(ColorSpec::Pattern { name, color })
+            }
         }
-        d.deserialize_str(V)
+        d.deserialize_any(V)
     }
 }
 
@@ -353,6 +395,9 @@ pub struct DocumentDefinition {
     /// Named images: `name -> data URL | VFS name | URL | { url, headers }`.
     #[cfg_attr(feature = "serde", serde(default))]
     pub images: Option<HashMap<String, ImageSource>>,
+    /// Named tiling patterns, used as `[name, color]` fills.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub patterns: Option<HashMap<String, PatternDefinition>>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub user_password: Option<String>,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1025,6 +1070,11 @@ pub struct ContentObject {
     pub fill_color: Option<ColorSpec>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub fill_opacity: Option<f32>,
+    /// Table cell: a pattern fill `[name, color]` painted over the cell and its content.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub overlay_pattern: Option<ColorSpec>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub overlay_opacity: Option<f32>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub border: Option<[bool; 4]>,
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1096,6 +1146,40 @@ impl ContentObject {
     pub fn background_color(&self) -> Option<&str> {
         self.background.as_ref()?.as_ref()?.as_str()
     }
+
+    /// Text `background`: a color, or a pattern fill `[name, color]`.
+    pub fn background_fill(&self) -> Option<ColorSpec> {
+        match self.background.as_ref()?.as_ref()? {
+            DynamicContent::Static(ContentInput::Single(node)) => match node.as_ref() {
+                ContentNode::Text(s) => Some(ColorSpec::parse(s)),
+                _ => None,
+            },
+            DynamicContent::Static(ContentInput::List(items)) => match items.as_slice() {
+                [ContentNode::Text(name), ContentNode::Text(color)] => {
+                    Some(ColorSpec::pattern_fill(name.clone(), color.clone()))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
+/// A tiling pattern (pdfkit `doc.pattern`): a content stream drawn in the color of each
+/// fill that uses it, repeated every `xStep` / `yStep` points.
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
+pub struct PatternDefinition {
+    /// `[left, bottom, right, top]` of one cell, in pattern space.
+    pub bounding_box: [f32; 4],
+    pub x_step: f32,
+    pub y_step: f32,
+    /// PDF path operators, such as `"1 w 0 1 m 4 5 l s"`.
+    pub pattern: String,
+    /// Accepted for pdfmake compatibility; patterns always take the fill's color.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub colored: Option<bool>,
 }
 
 /// `fit`: `[width, height]` for images and SVGs, a size for QR codes.
@@ -1952,8 +2036,8 @@ pub struct CanvasDash {
     pub phase: Option<f32>,
 }
 
-/// Canvas fill: a color, or a pattern fill `[patternName, color]` (patterns are not rendered
-/// yet; the fill uses its color).
+/// Canvas fill: a color, or a pattern fill `[patternName, color]` (`Color`; `Pattern` holds
+/// other arrays, painted with their second item).
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
@@ -1967,10 +2051,19 @@ impl CanvasColor {
     /// string that is not a color.
     pub fn fill(&self) -> Option<Color> {
         let spec = match self {
+            Self::Color(ColorSpec::Pattern { color, .. }) => ColorSpec::parse(color),
             Self::Color(c) => c.clone(),
             Self::Pattern(p) => ColorSpec::parse(p.get(1)?),
         };
         (!spec.is_empty()).then(|| spec.color().unwrap_or(Color::BLACK))
+    }
+
+    /// The pattern of a pattern fill.
+    pub fn pattern_name(&self) -> Option<&str> {
+        match self {
+            Self::Color(ColorSpec::Pattern { name, .. }) => Some(name),
+            _ => None,
+        }
     }
 }
 

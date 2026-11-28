@@ -64,6 +64,8 @@ pub struct ResolvedStyle {
     pub preserve_trailing_spaces: bool,
     /// OpenType features as `tag` / `-tag` settings joined by commas (`""`: the defaults).
     pub font_features: Rc<str>,
+    /// `columnGap` (pdfmake reads it through the whole style stack, `defaultStyle` included).
+    pub column_gap: f32,
     /// Destination whose page number this text shows (a prepared `pageReference`; not
     /// inherited).
     pub page_ref: Option<Rc<str>>,
@@ -108,6 +110,9 @@ macro_rules! apply_text_extras {
         }
         if let Some(ref v) = src.font_features {
             $self.font_features = Rc::from(v.settings().join(","));
+        }
+        if let Some(v) = src.column_gap {
+            $self.column_gap = v;
         }
     }};
 }
@@ -739,6 +744,7 @@ fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> ResolvedStyle {
         preserve_leading_spaces: false,
         preserve_trailing_spaces: false,
         font_features: Rc::from(""),
+        column_gap: 0.0,
         page_ref: None,
     };
     if let Some(ref ds) = doc.default_style {
@@ -1651,6 +1657,19 @@ impl<'a> LayoutEngine<'a> {
         (left + self.col_dx - dx, (width + self.col_dw - dw).max(1.0))
     }
 
+    /// pdfmake `processNode`: a top or bottom margin that does not fit on the page moves to
+    /// the top of the next page (or snaking column), even at the top of a page or after the
+    /// last node (a trailing empty page); the rest of the margin is dropped.
+    fn apply_vertical_margin(&mut self, margin: f32) -> Result<(), PdfMakeError> {
+        if margin > 0.0 && !self.no_break && self.cursor_y + margin > self.max_y() {
+            self.cursor_y = self.max_y();
+            self.flow_break()
+        } else {
+            self.cursor_y += margin;
+            Ok(())
+        }
+    }
+
     /// Breaks to a new page if `h` does not fit (unless already at the top of a page).
     fn ensure_space(&mut self, h: f32) -> Result<(), PdfMakeError> {
         if self.no_break {
@@ -1879,7 +1898,7 @@ impl<'a> LayoutEngine<'a> {
         style.apply_object(obj, self.named_styles);
 
         let detached = self.begin_detached(obj, &mut style);
-        self.cursor_y += style.margin.top;
+        self.apply_vertical_margin(style.margin.top)?;
 
         let saved = (self.area_left, self.area_width, self.col_dx, self.col_dw);
         self.area_left += style.margin.left;
@@ -1897,7 +1916,7 @@ impl<'a> LayoutEngine<'a> {
                 self.layout_node(child, &style)?;
             }
         } else if let Some(ref cols) = obj.columns {
-            let gap = obj.column_gap.unwrap_or(0.0);
+            let gap = style.column_gap;
             if obj.snaking_columns == Some(true) {
                 self.layout_snaking_columns(cols, gap, &style)?;
             } else {
@@ -1930,7 +1949,7 @@ impl<'a> LayoutEngine<'a> {
         }
 
         (self.area_left, self.area_width) = self.shifted_area(saved.0, saved.1, saved.2, saved.3);
-        self.cursor_y += style.margin.bottom;
+        self.apply_vertical_margin(style.margin.bottom)?;
         if let Some(saved) = detached {
             self.end_detached(saved);
         }
@@ -2188,7 +2207,7 @@ impl<'a> LayoutEngine<'a> {
                     out
                 } else if let Some(ref cols) = obj.columns {
                     // pdfmake ColumnCalculator.measureMinMax
-                    let gap = obj.column_gap.unwrap_or(0.0) * cols.len().saturating_sub(1) as f32;
+                    let gap = s.column_gap * cols.len().saturating_sub(1) as f32;
                     let (specs, mins, maxs) = self.column_measures(cols, &s)?;
                     let mut out = (gap, gap);
                     let mut star = (0.0f32, 0.0f32, 0usize);

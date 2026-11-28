@@ -1,0 +1,21 @@
+{
+  "content": [
+    { "text": "near the bottom", "margin": [0, 700, 0, 0] },
+    { "text": "a top margin that does not fit moves the text to page 2", "margin": [0, 100, 0, 0] },
+    { "text": "filler", "margin": [0, 640, 0, 0] },
+    {
+      "table": {
+        "widths": ["*", "*"],
+        "body": [
+          [
+            { "text": "left cell", "fillColor": "#dddddd" },
+            { "text": "a bottom margin that does not fit continues the row on page 3", "margin": [0, 0, 0, 120], "fillColor": "#bbccee" }
+          ],
+          ["next row", "on page 3"]
+        ]
+      }
+    },
+    { "text": "pushed down", "margin": [0, 620, 0, 0] },
+    { "text": "the last node's bottom margin adds an empty page", "margin": [0, 0, 0, 200] }
+  ]
+}

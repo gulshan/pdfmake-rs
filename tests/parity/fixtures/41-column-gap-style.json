@@ -1,0 +1,23 @@
+{
+  "defaultStyle": { "columnGap": 20 },
+  "styles": { "wide": { "columnGap": 40 } },
+  "content": [
+    { "columns": ["defaultStyle gap: left", "right"] },
+    { "columns": ["own gap overrides: left", "right"], "columnGap": 5 },
+    { "columns": ["named style gap: left", "right"], "style": "wide" },
+    {
+      "stack": [{ "columns": ["inherited from the stack: left", "right"] }],
+      "columnGap": 60
+    },
+    {
+      "columns": [
+        { "width": "auto", "text": "auto width" },
+        { "columns": ["nested inherits", "the outer gap"] },
+        { "width": 80, "text": "fixed 80" }
+      ],
+      "style": "wide"
+    },
+    { "text": "tables ignore it", "margin": [0, 10, 0, 0] },
+    { "table": { "widths": ["*", "*"], "body": [["a", "b"]] } }
+  ]
+}

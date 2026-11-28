@@ -411,6 +411,9 @@ pub(super) struct TableCtx<'a> {
     header_rows: usize,
     /// Left edge of each vertical line (`cols + 1` entries).
     col_x: Vec<f32>,
+    /// `col_dx` when the table started, and the move of `col_x` by snaking columns.
+    dx0: f32,
+    dx: std::cell::Cell<f32>,
     vlw: Vec<f32>,
     hlw: Vec<f32>,
     pl: Vec<f32>,
@@ -457,6 +460,13 @@ struct RowOut {
     top_line: usize,
     /// Item counts of pages `start_page..` before the row (fill insertion points).
     item_lens: Vec<usize>,
+}
+
+impl TableCtx<'_> {
+    /// Left edge of vertical line `i`, moved with the snaking column.
+    fn x(&self, i: usize) -> f32 {
+        self.col_x[i] + self.dx.get()
+    }
 }
 
 fn later(a: (usize, f32), b: (usize, f32)) -> bool {
@@ -679,6 +689,8 @@ impl<'a> LayoutEngine<'a> {
             col_styles,
             header_rows,
             col_x,
+            dx0: self.col_dx,
+            dx: std::cell::Cell::new(0.0),
             vlw: prep.vlw,
             hlw,
             pl: prep.pl,
@@ -697,13 +709,29 @@ impl<'a> LayoutEngine<'a> {
         'table: loop {
             let table_at_top = self.at_flow_top();
             let table_page = self.current_page;
+            let table_breaks = self.flow_breaks;
             let mut spans: Vec<ActiveSpan> = Vec::new();
             let mut pushed = false;
             let mut r = 0;
+            // Height of the last row that stayed on one page.
+            let mut last_row_h = 0.0f32;
             while r < rows {
                 if header_rows > 0 && r == header_rows && !pushed {
                     self.table_stack.push(ctx.clone());
                     pushed = true;
+                }
+                // pdfmake: in snaking columns, a row starts in the next column when less space
+                // is left than the last row took (or one line of text).
+                if r > 0 && self.snake.is_some() && self.snake_nested == 0 {
+                    let min_h = if last_row_h > 0.0 {
+                        last_row_h
+                    } else {
+                        ctx.pt[r] + 14.0 + ctx.pb[r] + ctx.hlw[r + 1] + ctx.hlw[r]
+                    };
+                    // pdfmake has moved below the line above the row by now.
+                    if self.max_y() - self.cursor_y - ctx.hlw[r] < min_h {
+                        self.flow_break()?;
+                    }
                 }
                 // A row whose first line does not fit starts on the next page together with
                 // its top line and padding (pdfmake never splits a row before its first line).
@@ -712,14 +740,17 @@ impl<'a> LayoutEngine<'a> {
                     let min_h =
                         ctx.hlw[r] + ctx.pt[r] + first_line.max(ctx.min_heights[r]) + ctx.pb[r];
                     if self.cursor_y + min_h > self.max_y() {
-                        self.new_page()?;
+                        self.flow_break()?;
                     }
                 }
+                ctx.dx.set(self.col_dx - ctx.dx0);
                 let row_snap = self.snapshot();
                 let spans_len = spans.len();
                 let row_at_top = self.at_flow_top();
-                let after_repeated_header =
-                    pushed && r >= header_rows && row_at_top && self.current_page > table_page;
+                let after_repeated_header = pushed
+                    && r >= header_rows
+                    && row_at_top
+                    && (self.current_page > table_page || self.flow_breaks > table_breaks);
                 let top_line = if after_repeated_header {
                     header_rows
                 } else {
@@ -734,7 +765,7 @@ impl<'a> LayoutEngine<'a> {
                         self.table_stack.pop();
                     }
                     self.restore(&table_snap);
-                    self.new_page()?;
+                    self.flow_break()?;
                     restarted = true;
                     continue 'table;
                 }
@@ -742,10 +773,13 @@ impl<'a> LayoutEngine<'a> {
                 if broke && dont_break && !row_at_top && r >= header_rows {
                     self.restore(&row_snap);
                     spans.truncate(spans_len);
-                    self.new_page()?;
+                    self.flow_break()?;
                     continue;
                 }
                 self.draw_row(&ctx, r, &out, &mut spans)?;
+                if self.current_page == row_snap.current_page {
+                    last_row_h = self.cursor_y - row_snap.cursor_y;
+                }
                 r += 1;
             }
             if pushed {
@@ -775,6 +809,9 @@ impl<'a> LayoutEngine<'a> {
         let saved_width = self.area_width;
         let saved_reserved = self.reserved_bottom;
         let saved_offset = self.row_break_offset;
+        // Cells break pages within the snaking column.
+        let saved_nested = self.snake_nested;
+        self.snake_nested += 1;
         self.pages[start_page].break_y = None;
         // pdfmake `reservedAtBottom`: cell content stops above the row's bottom padding and
         // line on every page the row covers; `onRowBreak`: on a continuation page it starts
@@ -795,8 +832,8 @@ impl<'a> LayoutEngine<'a> {
             let a = &ctx.grid.anchors[ai];
             self.current_page = start_page;
             self.cursor_y = content_top;
-            let left = ctx.col_x[a.col] + ctx.vlw[a.col] + ctx.pl[a.col];
-            let right = ctx.col_x[a.col + a.col_span] - ctx.pr[a.col + a.col_span - 1];
+            let left = ctx.x(a.col) + ctx.vlw[a.col] + ctx.pl[a.col];
+            let right = ctx.x(a.col + a.col_span) - ctx.pr[a.col + a.col_span - 1];
             self.area_left = left;
             self.area_width = (right - left).max(1.0);
             let cell_style = ctx.col_styles[a.col].as_ref().unwrap_or(&ctx.style);
@@ -805,6 +842,7 @@ impl<'a> LayoutEngine<'a> {
             if laid.is_err() {
                 self.reserved_bottom = saved_reserved;
                 self.row_break_offset = saved_offset;
+                self.snake_nested = saved_nested;
             }
             laid?;
             let cell_end = (self.current_page, self.cursor_y);
@@ -839,6 +877,7 @@ impl<'a> LayoutEngine<'a> {
         self.area_width = saved_width;
         self.reserved_bottom = saved_reserved;
         self.row_break_offset = saved_offset;
+        self.snake_nested = saved_nested;
 
         if end.0 == start_page {
             end.1 = end.1.max(content_top + ctx.min_heights[r]);
@@ -927,8 +966,8 @@ impl<'a> LayoutEngine<'a> {
     ) -> Res<()> {
         let c_end = a.col + a.col_span;
         let r_end = a.row + a.row_span;
-        let x0 = ctx.col_x[a.col];
-        let x1 = ctx.col_x[c_end];
+        let x0 = ctx.x(a.col);
+        let x1 = ctx.x(c_end);
 
         let mut frags = Vec::new();
         for p in top.0..=bottom.0.min(self.pages.len().saturating_sub(1)) {
@@ -988,7 +1027,7 @@ impl<'a> LayoutEngine<'a> {
         let mut flags = a.obj.and_then(|o| o.border).unwrap_or([default_border; 4]);
         // Shared edges are drawn once: by the cell above (its bottom) / to the left (its right),
         // unless this row starts a page.
-        let row_starts_page = (top.1 - self.pages[top.0].flow_top).abs() < 0.5;
+        let row_starts_page = self.is_flow_top(top.0, top.1);
         if a.row > 0
             && !row_starts_page
             && (a.col..c_end).all(|c| ctx.grid.side_drawn_by(a.row - 1, c, 3, default_border))
@@ -1053,11 +1092,24 @@ impl<'a> LayoutEngine<'a> {
         Ok(())
     }
 
-    /// Re-lays out header rows of all active tables at the top of a freshly created page.
-    pub(super) fn repeat_table_headers(&mut self) -> Res<()> {
+    /// Re-lays out header rows of the active tables `table_stack[from..]` at the top of a
+    /// freshly created page (`page_top`) or snaking column.
+    pub(super) fn repeat_table_headers(&mut self, from: usize, page_top: bool) -> Res<()> {
         self.repeating_headers = true;
         let saved = (self.area_left, self.area_width);
-        let stack = self.table_stack.clone();
+        let stack = self.table_stack[from..].to_vec();
+        // Tables around the snaking columns stay where they are; the group's own tables
+        // move with the columns.
+        let own_from = self.snake.as_ref().map_or(0, |s| s.table_depth);
+        let outer_dx = self.snake.as_ref().map_or(self.col_dx, |s| s.dx_start);
+        for (i, ctx) in stack.iter().enumerate() {
+            let base = if from + i < own_from {
+                outer_dx
+            } else {
+                self.col_dx
+            };
+            ctx.dx.set(base - ctx.dx0);
+        }
         let mut result = Ok(());
         'outer: for ctx in &stack {
             for r in 0..ctx.header_rows {
@@ -1078,7 +1130,9 @@ impl<'a> LayoutEngine<'a> {
         self.area_left = saved.0;
         self.area_width = saved.1;
         let cp = self.current_page;
-        self.pages[cp].flow_top = self.cursor_y;
+        if page_top {
+            self.pages[cp].flow_top = self.cursor_y;
+        }
         self.repeating_headers = false;
         result
     }

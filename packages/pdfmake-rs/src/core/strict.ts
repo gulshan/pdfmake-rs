@@ -9,7 +9,6 @@ const PDFMAKE_PROPERTIES = new Set([
   // tables and columns
   "overlayPattern",
   "overlayOpacity",
-  "snakingColumns",
   // document settings
   "patterns",
 ]);

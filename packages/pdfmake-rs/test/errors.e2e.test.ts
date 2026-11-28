@@ -92,14 +92,18 @@ describe.skipIf(!built)("errors", async () => {
     const doc = {
       patterns: {},
       content: [
-        { columns: ["x"], snakingColumns: true },
+        { table: { body: [[{ text: "x", overlayPattern: ["p", "red"] }]] } },
         { text: "a", colour: "red" },
       ],
     } as never;
     const error = await caught(() => node.render(doc, { strict: true }));
     expect(error.code).toBe("UNKNOWN_PROPERTIES");
     expect(error.properties).toEqual([
-      { path: "content[0].snakingColumns", property: "snakingColumns", kind: "unsupported" },
+      {
+        path: "content[0].table.body[0][0].overlayPattern",
+        property: "overlayPattern",
+        kind: "unsupported",
+      },
       { path: "content[1].colour", property: "colour", kind: "unknown" },
       { path: "patterns", property: "patterns", kind: "unsupported" },
     ]);

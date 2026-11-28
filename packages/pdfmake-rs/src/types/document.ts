@@ -4,8 +4,7 @@
  * Every document typed with `@types/pdfmake`'s `TDocumentDefinitions` is assignable to
  * `TDocumentDefinitions` here (checked in `test/types/compat.ts`).
  *
- * The engine accepts but does not render yet: patterns, table cell overlays and
- * `snakingColumns`.
+ * The engine accepts but does not render yet: patterns and table cell overlays.
  */
 
 // ---------------------------------------------------------------- basic values
@@ -227,7 +226,10 @@ export type Column = Content & { width?: Size };
 
 export interface ContentColumns extends ContentBase {
   columns: Column[];
-  /** Flow content from one column into the next. */
+  /**
+   * The first column's content flows into the next columns, then onto the next page
+   * (newspaper style); the other columns only give their widths.
+   */
   snakingColumns?: boolean;
 }
 

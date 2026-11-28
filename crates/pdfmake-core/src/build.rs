@@ -591,6 +591,12 @@ impl Node {
         self.with(|o| o.column_gap = Some(gap))
     }
 
+    /// Columns: the first column's content flows into the next columns, then onto the next
+    /// page; the other columns only give their widths.
+    pub fn snaking_columns(self) -> Self {
+        self.with(|o| o.snaking_columns = Some(true))
+    }
+
     /// Lists: marker type (on a list item: that item's marker).
     pub fn list_type(self, kind: ListType) -> Self {
         self.with(|o| {

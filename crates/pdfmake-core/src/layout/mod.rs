@@ -1213,6 +1213,8 @@ enum InlineItem {
 }
 
 struct InlineLine {
+    /// Index of the line's first item (where a reflow starts).
+    start: usize,
     /// Indices of [`InlineItem::Word`]s.
     words: Vec<usize>,
     /// Ended by `\n` or the end of the text (not justified).
@@ -1316,6 +1318,31 @@ struct Snapshot {
     item_lens: Vec<usize>,
     cursor_y: f32,
     records_len: usize,
+    area_left: f32,
+    area_width: f32,
+    col_dx: f32,
+    col_dw: f32,
+    col_top: Option<(usize, f32)>,
+    /// Column, top and bottom of the snaking columns group.
+    snake: Option<(usize, f32, (usize, f32))>,
+}
+
+/// A snaking columns group being laid out (pdfmake's `snakingColumns` snapshot).
+#[derive(Debug, Clone)]
+struct Snake {
+    widths: Vec<f32>,
+    gap: f32,
+    /// The column being filled.
+    column: usize,
+    /// Where the columns start on the current page.
+    top: f32,
+    /// The lowest point any column reached (on the latest page).
+    bottom: (usize, f32),
+    /// Tables started inside the group: `table_stack[table_depth..]`; their header rows
+    /// repeat in every column.
+    table_depth: usize,
+    /// `col_dx` when the group started.
+    dx_start: f32,
 }
 
 struct LayoutEngine<'a> {
@@ -1365,6 +1392,19 @@ struct LayoutEngine<'a> {
     /// Laying out an image, SVG, canvas, QR code or attachment with its own
     /// `absolutePosition`: it stays where it is placed, even when it does not fit.
     no_break: bool,
+    /// The innermost snaking columns group (pdfmake `getSnakingSnapshot`).
+    snake: Option<Snake>,
+    /// Column groups and table rows entered inside `snake`: their page breaks stay in the
+    /// column (pdfmake `isInNestedNonSnakingGroup`).
+    snake_nested: usize,
+    /// Total horizontal move (and width change) of the flow by snaking column changes:
+    /// areas saved before a change are restored shifted by the difference.
+    col_dx: f32,
+    col_dw: f32,
+    /// Top of the current snaking column (page, y), which counts as the top of the page.
+    col_top: Option<(usize, f32)>,
+    /// Breaks to a new page or snaking column so far.
+    flow_breaks: u32,
 }
 
 /// Flow state saved while a positioned node is laid out (pdfmake `beginDetachedBlock`).
@@ -1376,6 +1416,9 @@ struct Detached {
     reserved_bottom: f32,
     row_break_offset: f32,
     no_break: bool,
+    snake: Option<Snake>,
+    snake_nested: usize,
+    col_top: Option<(usize, f32)>,
     /// Horizontal move of the pending list markers (pdfmake draws a marker at the x of the
     /// item's first line).
     marker_dx: f32,
@@ -1454,6 +1497,12 @@ impl<'a> LayoutEngine<'a> {
             pending_destination: None,
             pending_outline: None,
             no_break: false,
+            snake: None,
+            snake_nested: 0,
+            col_dx: 0.0,
+            col_dw: 0.0,
+            col_top: None,
+            flow_breaks: 0,
         };
         engine.set_geometry(page_size, margins);
         engine
@@ -1495,7 +1544,7 @@ impl<'a> LayoutEngine<'a> {
             self.current_page = self.pages.len() - 1;
             self.cursor_y = self.margins.top;
             if !self.table_stack.is_empty() && !self.repeating_headers {
-                self.repeat_table_headers()?;
+                self.repeat_table_headers(0, true)?;
             }
         }
         // pdfmake `onRowBreak`: a table row continuing on this page starts below its top
@@ -1519,9 +1568,85 @@ impl<'a> LayoutEngine<'a> {
 
     fn at_flow_top(&self) -> bool {
         let top = self.pages[self.current_page].flow_top;
-        (self.cursor_y - top).abs() < 0.5
+        self.is_flow_top(self.current_page, self.cursor_y)
             || (self.row_break_offset > 0.0
                 && (self.cursor_y - top - self.row_break_offset).abs() < 0.5)
+    }
+
+    /// Whether `y` is the top of the flow on `page`: of the page, or of the snaking column.
+    fn is_flow_top(&self, page: usize, y: f32) -> bool {
+        (y - self.pages[page].flow_top).abs() < 0.5
+            || self
+                .col_top
+                .is_some_and(|(p, top)| p == page && (y - top).abs() < 0.5)
+    }
+
+    /// pdfmake `snakingAwarePageBreak` / `_fitOnPage`: in snaking columns, the next column
+    /// (at the top of the columns), or after the last one the first column of a new page;
+    /// elsewhere a new page.
+    fn flow_break(&mut self) -> Result<(), PdfMakeError> {
+        if self.fixed_area {
+            return Ok(());
+        }
+        self.flow_breaks += 1;
+        let pos = (self.current_page, self.cursor_y);
+        let Some(snake) = self.snake.as_mut().filter(|_| self.snake_nested == 0) else {
+            return self.new_page();
+        };
+        if pos.0 > snake.bottom.0 || (pos.0 == snake.bottom.0 && pos.1 > snake.bottom.1) {
+            snake.bottom = pos;
+        }
+        let c = snake.column;
+        if c + 1 < snake.widths.len() {
+            let (dx, dw) = (
+                snake.widths[c] + snake.gap,
+                snake.widths[c + 1] - snake.widths[c],
+            );
+            snake.column += 1;
+            self.cursor_y = snake.top;
+            self.shift_flow(dx, dw);
+        } else {
+            let dx = -(snake.widths[..c].iter().sum::<f32>() + c as f32 * snake.gap);
+            let dw = snake.widths[0] - snake.widths[c];
+            snake.column = 0;
+            let depth = snake.table_depth;
+            self.shift_flow(dx, dw);
+            // Header rows of tables around the group repeat once per page.
+            let own = self
+                .table_stack
+                .split_off(depth.min(self.table_stack.len()));
+            let broke = self.new_page();
+            self.table_stack.extend(own);
+            broke?;
+            let pos = (self.current_page, self.cursor_y);
+            if let Some(snake) = self.snake.as_mut() {
+                snake.top = pos.1;
+                snake.bottom = pos;
+            }
+        }
+        // Header rows of the group's own tables repeat in every column.
+        let depth = self.snake.as_ref().map_or(0, |s| s.table_depth);
+        if self.table_stack.len() > depth {
+            self.repeat_table_headers(depth, false)?;
+        }
+        self.col_top = Some((self.current_page, self.cursor_y));
+        Ok(())
+    }
+
+    /// Moves the flow (and the pending list markers) to another snaking column.
+    fn shift_flow(&mut self, dx: f32, dw: f32) {
+        self.area_left += dx;
+        self.area_width = (self.area_width + dw).max(1.0);
+        self.col_dx += dx;
+        self.col_dw += dw;
+        for m in &mut self.pending_markers {
+            m.list_left += dx;
+        }
+    }
+
+    /// An area saved before snaking column changes, moved with them.
+    fn shifted_area(&self, left: f32, width: f32, dx: f32, dw: f32) -> (f32, f32) {
+        (left + self.col_dx - dx, (width + self.col_dw - dw).max(1.0))
     }
 
     /// Breaks to a new page if `h` does not fit (unless already at the top of a page).
@@ -1530,7 +1655,7 @@ impl<'a> LayoutEngine<'a> {
             return Ok(());
         }
         if self.cursor_y + h > self.max_y() && !self.at_flow_top() {
-            self.new_page()?;
+            self.flow_break()?;
         }
         Ok(())
     }
@@ -1550,6 +1675,12 @@ impl<'a> LayoutEngine<'a> {
                 .collect(),
             cursor_y: self.cursor_y,
             records_len: self.records.len(),
+            area_left: self.area_left,
+            area_width: self.area_width,
+            col_dx: self.col_dx,
+            col_dw: self.col_dw,
+            col_top: self.col_top,
+            snake: self.snake.as_ref().map(|s| (s.column, s.top, s.bottom)),
         }
     }
 
@@ -1562,6 +1693,20 @@ impl<'a> LayoutEngine<'a> {
         }
         self.current_page = snap.current_page;
         self.cursor_y = snap.cursor_y;
+        let dx = snap.col_dx - self.col_dx;
+        for m in &mut self.pending_markers {
+            m.list_left += dx;
+        }
+        self.area_left = snap.area_left;
+        self.area_width = snap.area_width;
+        self.col_dx = snap.col_dx;
+        self.col_dw = snap.col_dw;
+        self.col_top = snap.col_top;
+        if let (Some(s), Some((column, top, bottom))) = (self.snake.as_mut(), snap.snake) {
+            s.column = column;
+            s.top = top;
+            s.bottom = bottom;
+        }
         for rec in self
             .records
             .drain(snap.records_len.min(self.records.len())..)
@@ -1694,20 +1839,24 @@ impl<'a> LayoutEngine<'a> {
         rec: Option<usize>,
     ) -> Result<(), PdfMakeError> {
         let snap = self.snapshot();
-        let start_page = self.current_page;
+        let start = (self.current_page, self.flow_breaks);
         let was_at_top = self.at_flow_top();
 
         self.layout_object_inner(obj, parent_style)?;
 
-        if self.current_page > start_page {
+        // Moved to another page or snaking column.
+        let moved = |e: &Self, (page, breaks): (usize, u32)| {
+            e.current_page > page || e.flow_breaks != breaks
+        };
+        if moved(self, start) {
             if !was_at_top {
-                // Roll back and retry on a fresh page.
+                // Roll back and retry on a fresh page (or in the next snaking column).
                 self.restore(&snap);
-                self.new_page()?;
+                self.flow_break()?;
                 self.restart_record(rec);
-                let fresh_page = self.current_page;
+                let fresh = (self.current_page, self.flow_breaks);
                 self.layout_object_inner(obj, parent_style)?;
-                if self.current_page <= fresh_page {
+                if !moved(self, fresh) {
                     return Ok(());
                 }
             }
@@ -1730,8 +1879,7 @@ impl<'a> LayoutEngine<'a> {
         let detached = self.begin_detached(obj, &mut style);
         self.cursor_y += style.margin.top;
 
-        let saved_left = self.area_left;
-        let saved_width = self.area_width;
+        let saved = (self.area_left, self.area_width, self.col_dx, self.col_dw);
         self.area_left += style.margin.left;
         self.area_width = (self.area_width - style.margin.left - style.margin.right).max(1.0);
 
@@ -1747,7 +1895,12 @@ impl<'a> LayoutEngine<'a> {
                 self.layout_node(child, &style)?;
             }
         } else if let Some(ref cols) = obj.columns {
-            self.layout_columns(cols, obj.column_gap.unwrap_or(0.0), &style)?;
+            let gap = obj.column_gap.unwrap_or(0.0);
+            if obj.snaking_columns == Some(true) {
+                self.layout_snaking_columns(cols, gap, &style)?;
+            } else {
+                self.layout_columns(cols, gap, &style)?;
+            }
         } else if let Some(ref items) = obj.ul {
             self.layout_list(obj, items, false, &style)?;
         } else if let Some(ref items) = obj.ol {
@@ -1774,8 +1927,7 @@ impl<'a> LayoutEngine<'a> {
             self.cursor_y += h;
         }
 
-        self.area_left = saved_left;
-        self.area_width = saved_width;
+        (self.area_left, self.area_width) = self.shifted_area(saved.0, saved.1, saved.2, saved.3);
         self.cursor_y += style.margin.bottom;
         if let Some(saved) = detached {
             self.end_detached(saved);
@@ -1803,6 +1955,9 @@ impl<'a> LayoutEngine<'a> {
             reserved_bottom: self.reserved_bottom,
             row_break_offset: self.row_break_offset,
             no_break: self.no_break,
+            snake: self.snake.take(),
+            snake_nested: std::mem::take(&mut self.snake_nested),
+            col_top: self.col_top.take(),
             break_ys: self.pages.iter().map(|p| p.break_y).collect(),
         };
         style.margin = ZERO_MARGINS;
@@ -1846,6 +2001,9 @@ impl<'a> LayoutEngine<'a> {
         self.reserved_bottom = saved.reserved_bottom;
         self.row_break_offset = saved.row_break_offset;
         self.no_break = saved.no_break;
+        self.snake = saved.snake;
+        self.snake_nested = saved.snake_nested;
+        self.col_top = saved.col_top;
         for m in &mut self.pending_markers {
             m.list_left -= saved.marker_dx;
         }
@@ -1883,7 +2041,10 @@ impl<'a> LayoutEngine<'a> {
             self.area_left = col_x;
             self.area_width = col_w.max(1.0);
 
-            self.layout_node(col_node, style)?;
+            self.snake_nested += 1;
+            let laid_out = self.layout_node(col_node, style);
+            self.snake_nested -= 1;
+            laid_out?;
 
             if self.current_page > max_page
                 || (self.current_page == max_page && self.cursor_y > max_y)
@@ -1898,6 +2059,58 @@ impl<'a> LayoutEngine<'a> {
         self.area_width = saved_width;
         self.current_page = max_page;
         self.cursor_y = max_y;
+        Ok(())
+    }
+
+    /// pdfmake `snakingColumns`: the first column's content fills the columns one after
+    /// the other, then continues in the first column of the next page; the flow continues
+    /// below the lowest column.
+    fn layout_snaking_columns(
+        &mut self,
+        cols: &'a [ContentNode],
+        gap: f32,
+        style: &ResolvedStyle,
+    ) -> Result<(), PdfMakeError> {
+        if cols.is_empty() {
+            return Ok(());
+        }
+        let total_gaps = gap * (cols.len().saturating_sub(1) as f32);
+        let avail = (self.area_width - total_gaps).max(1.0);
+        let widths = self.resolve_column_widths(cols, avail, style)?;
+
+        let (saved_left, saved_width) = (self.area_left, self.area_width);
+        let saved_snake = self.snake.replace(Snake {
+            gap,
+            column: 0,
+            top: self.cursor_y,
+            bottom: (self.current_page, self.cursor_y),
+            table_depth: self.table_stack.len(),
+            dx_start: self.col_dx,
+            widths: widths.clone(),
+        });
+        let saved_nested = std::mem::take(&mut self.snake_nested);
+        let saved_flow = (self.col_dx, self.col_dw, self.col_top);
+        self.area_width = widths[0].max(1.0);
+
+        let laid_out = self.layout_node(&cols[0], style);
+
+        let snake = std::mem::replace(&mut self.snake, saved_snake);
+        self.snake_nested = saved_nested;
+        let dx = saved_flow.0 - self.col_dx;
+        for m in &mut self.pending_markers {
+            m.list_left += dx;
+        }
+        (self.col_dx, self.col_dw, self.col_top) = saved_flow;
+        self.area_left = saved_left;
+        self.area_width = saved_width;
+        laid_out?;
+        if let Some(Snake { bottom, .. }) = snake {
+            if bottom.0 > self.current_page
+                || (bottom.0 == self.current_page && bottom.1 > self.cursor_y)
+            {
+                (self.current_page, self.cursor_y) = bottom;
+            }
+        }
         Ok(())
     }
 
@@ -2289,7 +2502,7 @@ impl<'a> LayoutEngine<'a> {
             marker_style.color = c;
         }
 
-        let (saved_left, saved_width) = (self.area_left, self.area_width);
+        let saved = (self.area_left, self.area_width, self.col_dx, self.col_dw);
         let list_left = self.area_left;
         self.area_left += gap;
         self.area_width = (self.area_width - gap).max(1.0);
@@ -2306,15 +2519,14 @@ impl<'a> LayoutEngine<'a> {
                 self.pending_markers.push(PendingMarker {
                     kind,
                     style: ms,
-                    list_left,
+                    list_left: list_left + self.col_dx - saved.2,
                 });
             }
             self.layout_node(item, style)?;
             self.pending_markers.truncate(depth);
         }
 
-        self.area_left = saved_left;
-        self.area_width = saved_width;
+        (self.area_left, self.area_width) = self.shifted_area(saved.0, saved.1, saved.2, saved.3);
         Ok(())
     }
 
@@ -2542,252 +2754,277 @@ impl<'a> LayoutEngine<'a> {
         // 1. Inlines and forced line ends.
         let mut items = self.inline_items(runs, &fonts);
 
-        // 2. Line breaking.
-        let max_width = self.area_width;
-        let mut lines: Vec<InlineLine> = Vec::new();
-        let mut cur: Vec<usize> = Vec::new();
-        let (mut cur_w, mut leading_cut, mut force_continue) = (0.0f32, 0.0f32, false);
-        let mut last_trailing = 0.0f32;
-        let mut i = 0;
-        while i < items.len() {
-            match &items[i] {
-                InlineItem::Break(run) => {
-                    lines.push(InlineLine {
-                        words: std::mem::take(&mut cur),
-                        last_in_paragraph: true,
-                        blank_run: *run,
-                    });
-                    cur_w = 0.0;
-                    force_continue = false;
-                }
-                InlineItem::Word(w) => {
-                    let fits = cur.is_empty() || force_continue || {
-                        let (mut iw, mut cut) = (w.width, w.trailing);
-                        if w.glue {
-                            for next in &items[i + 1..] {
-                                let InlineItem::Word(n) = next else { break };
-                                iw += n.width;
-                                cut += n.trailing;
-                                if !n.glue {
-                                    break;
+        // pdfmake reflows the rest of the text after moving to a snaking column.
+        let mut start = 0;
+        'reflow: loop {
+            // 2. Line breaking.
+            let max_width = self.area_width;
+            let mut lines: Vec<InlineLine> = Vec::new();
+            let mut cur: Vec<usize> = Vec::new();
+            let (mut cur_w, mut leading_cut, mut force_continue) = (0.0f32, 0.0f32, false);
+            let mut last_trailing = 0.0f32;
+            let mut i = start;
+            let mut line_start = start;
+            while i < items.len() {
+                match &items[i] {
+                    InlineItem::Break(run) => {
+                        lines.push(InlineLine {
+                            start: line_start,
+                            words: std::mem::take(&mut cur),
+                            last_in_paragraph: true,
+                            blank_run: *run,
+                        });
+                        line_start = i + 1;
+                        cur_w = 0.0;
+                        force_continue = false;
+                    }
+                    InlineItem::Word(w) => {
+                        let fits = cur.is_empty() || force_continue || {
+                            let (mut iw, mut cut) = (w.width, w.trailing);
+                            if w.glue {
+                                for next in &items[i + 1..] {
+                                    let InlineItem::Word(n) = next else { break };
+                                    iw += n.width;
+                                    cut += n.trailing;
+                                    if !n.glue {
+                                        break;
+                                    }
                                 }
                             }
+                            cur_w + iw - leading_cut - cut <= max_width + LINE_WIDTH_EPSILON
+                        };
+                        if !fits {
+                            lines.push(InlineLine {
+                                start: line_start,
+                                words: std::mem::take(&mut cur),
+                                last_in_paragraph: false,
+                                blank_run: w.run,
+                            });
+                            line_start = i;
+                            cur_w = 0.0;
+                            // The inline starts the next line.
+                            continue;
                         }
-                        cur_w + iw - leading_cut - cut <= max_width + LINE_WIDTH_EPSILON
-                    };
-                    if !fits {
-                        lines.push(InlineLine {
-                            words: std::mem::take(&mut cur),
-                            last_in_paragraph: false,
-                            blank_run: w.run,
-                        });
-                        cur_w = 0.0;
-                        // The inline starts the next line.
-                        continue;
+                        // pdfmake hard wrap against the width left on the line (all of it on an
+                        // empty line; an inline glued to the previous one may get less).
+                        let used = if cur.is_empty() {
+                            0.0
+                        } else {
+                            cur_w - leading_cut - last_trailing
+                        };
+                        let hard = self.hard_wrap(runs, &fonts, &mut items, i, max_width - used);
+                        let InlineItem::Word(w) = &items[i] else {
+                            unreachable!("hard_wrap keeps the word")
+                        };
+                        if cur.is_empty() {
+                            leading_cut = w.leading;
+                        }
+                        cur.push(i);
+                        cur_w += w.width;
+                        last_trailing = w.trailing;
+                        // pdfmake: `isForceContinue = inline.noNewLine && !isHardWrap`.
+                        force_continue = w.glue && !hard;
                     }
-                    // pdfmake hard wrap against the width left on the line (all of it on an
-                    // empty line; an inline glued to the previous one may get less).
-                    let used = if cur.is_empty() {
-                        0.0
-                    } else {
-                        cur_w - leading_cut - last_trailing
-                    };
-                    let hard = self.hard_wrap(runs, &fonts, &mut items, i, max_width - used);
-                    let InlineItem::Word(w) = &items[i] else {
-                        unreachable!("hard_wrap keeps the word")
-                    };
-                    if cur.is_empty() {
-                        leading_cut = w.leading;
-                    }
-                    cur.push(i);
-                    cur_w += w.width;
-                    last_trailing = w.trailing;
-                    // pdfmake: `isForceContinue = inline.noNewLine && !isHardWrap`.
-                    force_continue = w.glue && !hard;
                 }
+                i += 1;
             }
-            i += 1;
-        }
-        if !cur.is_empty() {
-            lines.push(InlineLine {
-                words: cur,
-                last_in_paragraph: true,
-                blank_run: 0,
-            });
-        } else if lines.is_empty() && blank_if_empty {
-            lines.push(InlineLine {
-                words: Vec::new(),
-                last_in_paragraph: true,
-                blank_run: 0,
-            });
-        }
+            if !cur.is_empty() {
+                lines.push(InlineLine {
+                    start: line_start,
+                    words: cur,
+                    last_in_paragraph: true,
+                    blank_run: 0,
+                });
+            } else if lines.is_empty() && blank_if_empty && start == 0 {
+                lines.push(InlineLine {
+                    start: 0,
+                    words: Vec::new(),
+                    last_in_paragraph: true,
+                    blank_run: 0,
+                });
+            }
 
-        // 3. Placement.
-        let word = |i: usize| match &items[i] {
-            InlineItem::Word(w) => w,
-            InlineItem::Break(_) => unreachable!("lines only hold words"),
-        };
-        for line in &lines {
-            if line.words.is_empty() {
-                let (h, asc) = metrics[line.blank_run];
-                self.ensure_space(h)?;
-                let top = self.cursor_y;
-                self.emit_markers(top, asc)?;
-                self.cursor_y += h;
-                continue;
-            }
-            let words: Vec<&InlineWord> = line.words.iter().map(|&i| word(i)).collect();
-            let (line_h, asc) = words.iter().fold((0.0f32, 0.0f32), |(h, a), w| {
-                let (wh, wa) = metrics[w.run];
-                (h.max(wh), a.max(wa))
-            });
-            let lead = words[0].leading;
-            let last = words.len() - 1;
-            let line_w = words.iter().map(|w| w.width).sum::<f32>() - lead - words[last].trailing;
-            // pdfmake `alignLine`: justification widens the gaps between inlines, except after
-            // an inline glued to the next one and after a whitespace-only first inline.
-            let first_blank = lead > 0.0
-                && runs[words[0].run].0[words[0].range.clone()]
-                    .trim()
-                    .is_empty();
-            let gap_after: Vec<bool> = (0..words.len())
-                .map(|i| i < last && !words[i].glue && !(i == 0 && first_blank))
-                .collect();
-            let gaps = gap_after.iter().filter(|g| **g).count();
-            let extra = if para_style.alignment == Alignment::Justify
-                && !line.last_in_paragraph
-                && gaps > 0
-            {
-                ((self.area_width - line_w) / gaps as f32).max(0.0)
-            } else {
-                0.0
+            // 3. Placement.
+            let word = |i: usize| match &items[i] {
+                InlineItem::Word(w) => w,
+                InlineItem::Break(_) => unreachable!("lines only hold words"),
             };
-            let gap = |i: usize| if gap_after[i] { extra } else { 0.0 };
-            let x0 = match para_style.alignment {
-                Alignment::Left | Alignment::Justify => self.area_left,
-                Alignment::Center => self.area_left + ((self.area_width - line_w) * 0.5).max(0.0),
-                Alignment::Right => self.area_left + (self.area_width - line_w).max(0.0),
-            } - lead;
-
-            self.ensure_space(line_h)?;
-            let line_top = self.cursor_y;
-            self.emit_markers(line_top, asc)?;
-            let y_baseline = self.cursor_y + asc;
-
-            // One span per group of consecutive inlines from the same run.
-            let mut x = x0;
-            let mut k = 0;
-            while k < words.len() {
-                let run = words[k].run;
-                let mut end = k + 1;
-                while end < words.len() && words[end].run == run {
-                    end += 1;
-                }
-                let (text, style) = &runs[run];
-                let font = &fonts[run];
-                let (run_height, run_ascender) = metrics[run];
-                let shift = style.baseline_shift();
-                if k == 0 {
-                    // pdfmake: the node's first line is its `id` destination (and outline
-                    // entry), at the top of the line's first inline.
-                    let y = y_baseline + shift - run_ascender;
-                    if let Some(name) = self.pending_destination.take() {
-                        self.push_item(PageItem::Destination(NamedDestination {
-                            name: name.to_string(),
-                            x,
-                            y,
-                        }));
+            for line in &lines {
+                if line.words.is_empty() {
+                    let (h, asc) = metrics[line.blank_run];
+                    let area = (self.area_left, self.area_width);
+                    self.ensure_space(h)?;
+                    if (self.area_left, self.area_width) != area {
+                        start = line.start;
+                        continue 'reflow;
                     }
-                    if let Some(src) = self.pending_outline.take() {
-                        self.push_item(PageItem::Outline(OutlineEntry {
-                            id: src.id.clone().filter(|id| !id.is_empty()),
-                            parent_id: src.outline_parent_id.clone(),
-                            title: src.outline_text.clone().unwrap_or_else(|| {
-                                src.text
-                                    .as_deref()
-                                    .and_then(flatten_text)
-                                    .unwrap_or_default()
-                            }),
-                            expanded: src.outline_expanded == Some(true),
-                            x,
-                            y,
-                        }));
-                    }
+                    let top = self.cursor_y;
+                    self.emit_markers(top, asc)?;
+                    self.cursor_y += h;
+                    continue;
                 }
-                let span_end = end - 1 == last && !style.preserve_trailing_spaces;
-                let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
-                if span_end {
-                    span_text = span_text.trim_end_matches([' ', '\t', '\r']);
-                }
-                let (glyphs, width) = if shaping::has_rtl(span_text) {
-                    let run = self.shape_for_style(span_text, style)?;
-                    (run.glyphs, run.width)
+                let words: Vec<&InlineWord> = line.words.iter().map(|&i| word(i)).collect();
+                let (line_h, asc) = words.iter().fold((0.0f32, 0.0f32), |(h, a), w| {
+                    let (wh, wa) = metrics[w.run];
+                    (h.max(wh), a.max(wa))
+                });
+                let lead = words[0].leading;
+                let last = words.len() - 1;
+                let line_w =
+                    words.iter().map(|w| w.width).sum::<f32>() - lead - words[last].trailing;
+                // pdfmake `alignLine`: justification widens the gaps between inlines, except after
+                // an inline glued to the next one and after a whitespace-only first inline.
+                let first_blank = lead > 0.0
+                    && runs[words[0].run].0[words[0].range.clone()]
+                        .trim()
+                        .is_empty();
+                let gap_after: Vec<bool> = (0..words.len())
+                    .map(|i| i < last && !words[i].glue && !(i == 0 && first_blank))
+                    .collect();
+                let gaps = gap_after.iter().filter(|g| **g).count();
+                let extra = if para_style.alignment == Alignment::Justify
+                    && !line.last_in_paragraph
+                    && gaps > 0
+                {
+                    ((self.area_width - line_w) / gaps as f32).max(0.0)
                 } else {
-                    let mut glyphs = Vec::new();
-                    let mut width = 0.0f32;
-                    for (j, w) in words[k..end].iter().enumerate() {
-                        let mut seg = &text[w.range.clone()];
-                        if span_end && k + j == last {
-                            seg = seg.trim_end_matches([' ', '\t', '\r']);
+                    0.0
+                };
+                let gap = |i: usize| if gap_after[i] { extra } else { 0.0 };
+                let x0 = match para_style.alignment {
+                    Alignment::Left | Alignment::Justify => self.area_left,
+                    Alignment::Center => {
+                        self.area_left + ((self.area_width - line_w) * 0.5).max(0.0)
+                    }
+                    Alignment::Right => self.area_left + (self.area_width - line_w).max(0.0),
+                } - lead;
+
+                let area = (self.area_left, self.area_width);
+                self.ensure_space(line_h)?;
+                if (self.area_left, self.area_width) != area {
+                    start = line.start;
+                    continue 'reflow;
+                }
+                let line_top = self.cursor_y;
+                self.emit_markers(line_top, asc)?;
+                let y_baseline = self.cursor_y + asc;
+
+                // One span per group of consecutive inlines from the same run.
+                let mut x = x0;
+                let mut k = 0;
+                while k < words.len() {
+                    let run = words[k].run;
+                    let mut end = k + 1;
+                    while end < words.len() && words[end].run == run {
+                        end += 1;
+                    }
+                    let (text, style) = &runs[run];
+                    let font = &fonts[run];
+                    let (run_height, run_ascender) = metrics[run];
+                    let shift = style.baseline_shift();
+                    if k == 0 {
+                        // pdfmake: the node's first line is its `id` destination (and outline
+                        // entry), at the top of the line's first inline.
+                        let y = y_baseline + shift - run_ascender;
+                        if let Some(name) = self.pending_destination.take() {
+                            self.push_item(PageItem::Destination(NamedDestination {
+                                name: name.to_string(),
+                                x,
+                                y,
+                            }));
                         }
-                        let shaped = self.shaped_run(seg, style, font);
-                        let start = glyphs.len();
-                        glyphs.extend_from_slice(&shaped.glyphs);
-                        width += shaped.width;
-                        let extra = gap(k + j);
-                        if extra > 0.0 {
-                            // Justification: widen the gap after this inline.
-                            if let Some(g) = glyphs[start..].last_mut() {
-                                g.x_advance += extra;
-                            }
-                            width += extra;
+                        if let Some(src) = self.pending_outline.take() {
+                            self.push_item(PageItem::Outline(OutlineEntry {
+                                id: src.id.clone().filter(|id| !id.is_empty()),
+                                parent_id: src.outline_parent_id.clone(),
+                                title: src.outline_text.clone().unwrap_or_else(|| {
+                                    src.text
+                                        .as_deref()
+                                        .and_then(flatten_text)
+                                        .unwrap_or_default()
+                                }),
+                                expanded: src.outline_expanded == Some(true),
+                                x,
+                                y,
+                            }));
                         }
                     }
-                    (glyphs, width)
-                };
-                self.push_item(PageItem::Text(PositionedSpan {
-                    x,
-                    y_baseline,
-                    width,
-                    height: line_h,
-                    ascender: asc,
-                    run_height,
-                    run_ascender,
-                    text: span_text.to_string(),
-                    shaped: glyphs,
-                    font_name: style.font.clone(),
-                    font_style: style.font_style(),
-                    font_size: style.font_size,
-                    color: style.color,
-                    background: style.background,
-                    decoration: style.decoration,
-                    decoration_style: style.decoration_style.unwrap_or(DecorationStyle::Solid),
-                    decoration_color: style.decoration_color.unwrap_or(style.color),
-                    decoration_thickness: style.decoration_thickness,
-                    opacity: style.opacity,
-                    baseline_shift: shift,
-                    page_ref: style.page_ref.as_ref().map(|target| {
-                        Box::new(PageRef {
-                            target: target.clone(),
-                            style: style.clone(),
-                        })
-                    }),
-                }));
-                let advance = (k..end).map(|i| words[i].width + gap(i)).sum::<f32>();
-                if let Some(ref targets) = style.links {
-                    // pdfkit: from the top of the inline, as tall as the font's line height
-                    // without the `lineHeight` factor, and as wide as the inline text including
-                    // a trailing space (also at the end of a line).
-                    let font_height = run_height / style.line_height.max(f32::EPSILON);
-                    self.push_link(
-                        [x, y_baseline + shift - run_ascender, advance, font_height],
-                        targets.clone(),
-                    );
+                    let span_end = end - 1 == last && !style.preserve_trailing_spaces;
+                    let mut span_text = &text[words[k].range.start..words[end - 1].range.end];
+                    if span_end {
+                        span_text = span_text.trim_end_matches([' ', '\t', '\r']);
+                    }
+                    let (glyphs, width) = if shaping::has_rtl(span_text) {
+                        let run = self.shape_for_style(span_text, style)?;
+                        (run.glyphs, run.width)
+                    } else {
+                        let mut glyphs = Vec::new();
+                        let mut width = 0.0f32;
+                        for (j, w) in words[k..end].iter().enumerate() {
+                            let mut seg = &text[w.range.clone()];
+                            if span_end && k + j == last {
+                                seg = seg.trim_end_matches([' ', '\t', '\r']);
+                            }
+                            let shaped = self.shaped_run(seg, style, font);
+                            let start = glyphs.len();
+                            glyphs.extend_from_slice(&shaped.glyphs);
+                            width += shaped.width;
+                            let extra = gap(k + j);
+                            if extra > 0.0 {
+                                // Justification: widen the gap after this inline.
+                                if let Some(g) = glyphs[start..].last_mut() {
+                                    g.x_advance += extra;
+                                }
+                                width += extra;
+                            }
+                        }
+                        (glyphs, width)
+                    };
+                    self.push_item(PageItem::Text(PositionedSpan {
+                        x,
+                        y_baseline,
+                        width,
+                        height: line_h,
+                        ascender: asc,
+                        run_height,
+                        run_ascender,
+                        text: span_text.to_string(),
+                        shaped: glyphs,
+                        font_name: style.font.clone(),
+                        font_style: style.font_style(),
+                        font_size: style.font_size,
+                        color: style.color,
+                        background: style.background,
+                        decoration: style.decoration,
+                        decoration_style: style.decoration_style.unwrap_or(DecorationStyle::Solid),
+                        decoration_color: style.decoration_color.unwrap_or(style.color),
+                        decoration_thickness: style.decoration_thickness,
+                        opacity: style.opacity,
+                        baseline_shift: shift,
+                        page_ref: style.page_ref.as_ref().map(|target| {
+                            Box::new(PageRef {
+                                target: target.clone(),
+                                style: style.clone(),
+                            })
+                        }),
+                    }));
+                    let advance = (k..end).map(|i| words[i].width + gap(i)).sum::<f32>();
+                    if let Some(ref targets) = style.links {
+                        // pdfkit: from the top of the inline, as tall as the font's line height
+                        // without the `lineHeight` factor, and as wide as the inline text including
+                        // a trailing space (also at the end of a line).
+                        let font_height = run_height / style.line_height.max(f32::EPSILON);
+                        self.push_link(
+                            [x, y_baseline + shift - run_ascender, advance, font_height],
+                            targets.clone(),
+                        );
+                    }
+                    x += advance;
+                    k = end;
                 }
-                x += advance;
-                k = end;
+                self.cursor_y += line_h;
             }
-            self.cursor_y += line_h;
+            break;
         }
         Ok(())
     }

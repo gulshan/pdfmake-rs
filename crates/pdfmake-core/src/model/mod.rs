@@ -786,6 +786,10 @@ pub struct ContentObject {
     pub min_height: Option<f32>,
     #[cfg_attr(feature = "serde", serde(default))]
     pub column_gap: Option<f32>,
+    /// Columns: the first column's content flows into the next columns, then onto the next
+    /// page (newspaper style); the other columns only give their widths.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub snaking_columns: Option<bool>,
     #[cfg_attr(feature = "serde", serde(default, rename = "type"))]
     pub list_type: Option<ListType>,
     #[cfg_attr(feature = "serde", serde(default))]

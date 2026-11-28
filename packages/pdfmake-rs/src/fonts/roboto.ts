@@ -3,8 +3,8 @@ import type { TFontContainer } from "../types/index.js";
 
 /**
  * Roboto 3.016 (SIL Open Font License 1.1, see `Roboto/OFL.txt`) as URLs of the font files
- * next to this module. The async API downloads them on first use; bundlers that understand
- * `new URL(..., import.meta.url)` emit them as assets. For the sync API use
+ * next to this module. `createPdf` downloads them on first use; bundlers that understand
+ * `new URL(..., import.meta.url)` emit them as assets. For `createPdfSync` use
  * `pdfmake-rs/fonts/roboto/vfs`, which embeds them.
  */
 const roboto: TFontContainer = {

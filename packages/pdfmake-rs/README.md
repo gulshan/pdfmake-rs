@@ -11,13 +11,12 @@ npm install pdfmake@npm:pdfmake-rs
 
 ## Entry points
 
-| Import                                          | Browser                                          | Node.js                                                           |
-| ----------------------------------------------- | ------------------------------------------------ | ----------------------------------------------------------------- |
-| `pdfmake-rs`                                    | async API, `download`/`open`/`print`             | async API, `write(file)`, `getStream()` → `Readable`, local files |
-| `pdfmake-rs/sync`                               | sync API (load the module first)                 | sync API (module loads on first use)                              |
-| `pdfmake-rs/browser`, `pdfmake-rs/browser/sync` | force the browser build                          |                                                                   |
-| `pdfmake-rs/node`, `pdfmake-rs/node/sync`       |                                                  | force the Node.js build                                           |
-| `pdfmake-rs/wasm`                               | the `.wasm` file, for bundlers that need its URL |                                                                   |
+| Import               | Browser                                          | Node.js                                                |
+| -------------------- | ------------------------------------------------ | ------------------------------------------------------ |
+| `pdfmake-rs`         | `download`/`open`/`print`                        | `write(file)`, `getStream()` → `Readable`, local files |
+| `pdfmake-rs/browser` | force the browser build                          |                                                        |
+| `pdfmake-rs/node`    |                                                  | force the Node.js build                                |
+| `pdfmake-rs/wasm`    | the `.wasm` file, for bundlers that need its URL |                                                        |
 
 The `node` export condition selects the Node.js build; everything else gets the browser build.
 
@@ -36,17 +35,22 @@ await pdf.write("hello.pdf"); // Node.js
 
 ### Sync
 
-```js
-import pdfMake from "pdfmake-rs/sync";
+`createPdfSync` and `renderSync` work like `createPdf` and `render`, without promises:
 
-await pdfMake.initWasm(); // browsers only; or pdfMake.initWasmSync(bytesOrModule)
-const pdf = pdfMake.createPdf({ content: ["Hello"] });
+```js
+import pdfMake from "pdfmake-rs";
+
+await pdfMake.initWasm(); // browsers only; Node.js loads the module on first use
+const pdf = pdfMake.createPdfSync({ content: ["Hello"] });
 pdf.pageCount; // 1
-const bytes = pdf.getBuffer(); // Uint8Array (Buffer in Node.js)
+const bytes = pdf.getBuffer(); // Uint8Array (Buffer in Node.js); also getBase64(), getDataUrl(), getBlob()
 ```
 
-The sync API does not download URLs. Images and fonts must be in the VFS (also under a URL name),
-be `data:` URLs, or (Node.js) be files on disk.
+They use the same fonts, files and settings as the async API, but do not download URLs: images
+and fonts must be in the VFS (also under a URL name, or downloaded earlier by `createPdf` with
+`setUrlResourceCaching(true)`), be `data:` URLs, or (Node.js) be files on disk. There are no
+sync `write`, `download`, `open` or `print`; pass the bytes to `fs.writeFileSync`,
+`downloadPdf(bytes, name)` or `openPdf(bytes, win)` (with `{ openActionAsPrint: true }` to print).
 
 ### Fonts
 
@@ -68,11 +72,11 @@ pdfMake.setFonts({
 With no fonts registered, documents use Helvetica. Roboto (SIL Open Font License 1.1) ships
 with the package:
 
-| Import                        | Contents                                                                                  |
-| ----------------------------- | ----------------------------------------------------------------------------------------- |
-| `pdfmake-rs/fonts/roboto`     | browsers: URLs of the font files (downloaded by the async API); Node.js: the files' bytes |
-| `pdfmake-rs/fonts/roboto/vfs` | the files embedded as base64 (about 840 KB of JS), for the browser sync API               |
-| `pdfmake-rs/fonts/Roboto/*`   | the `.ttf` files and `OFL.txt`                                                            |
+| Import                        | Contents                                                                                |
+| ----------------------------- | --------------------------------------------------------------------------------------- |
+| `pdfmake-rs/fonts/roboto`     | browsers: URLs of the font files (downloaded by `createPdf`); Node.js: the files' bytes |
+| `pdfmake-rs/fonts/roboto/vfs` | the files embedded as base64 (about 840 KB of JS), for `createPdfSync` in browsers      |
+| `pdfmake-rs/fonts/Roboto/*`   | the `.ttf` files and `OFL.txt`                                                          |
 
 ```js
 import roboto from "pdfmake-rs/fonts/roboto";
@@ -97,8 +101,8 @@ tenant.addFontContainer(fonts);
 const pdf = await tenant.render(docDefinition); // = createPdf(docDefinition).getBuffer()
 ```
 
-`render(doc, options)` (async entries) and `renderSync(doc, options)` (sync entries) are also
-exported for the default instance. Async documents have `getPageCount()`, sync documents a
+`render(doc, options)` and `renderSync(doc, options)` are also exported for the default
+instance. `createPdf` documents have `getPageCount()`, `createPdfSync` documents a
 `pageCount` property.
 
 Pass `{ signal }` (an `AbortSignal`) in the options to cancel a document: its results reject with
@@ -123,7 +127,7 @@ load the `.wasm` file and a blocked popup in `open()`/`print()` stay plain error
 | `CALLBACK_ERROR`                                    | a document callback threw (`cause`: what it threw)                                 |
 | `URL_ACCESS_DENIED`, `LOCAL_ACCESS_DENIED`          | an access policy refused a URL or a local file                                     |
 | `DOWNLOAD_FAILED`                                   | a URL could not be downloaded (`cause`: the network or handler error)              |
-| `SYNC_DOWNLOAD`                                     | the sync API needs a URL that is not in the VFS                                    |
+| `SYNC_DOWNLOAD`                                     | `createPdfSync` needs a URL that is not in the VFS                                 |
 | `WASM_NOT_LOADED`, `DISPOSED`, `INVALID_ARGUMENT`   | API misuse                                                                         |
 | `UNKNOWN_PROPERTIES`                                | the `strict` option found ignored properties                                       |
 
@@ -137,7 +141,7 @@ several shapes (such as a `header` object) are not checked.
 
 ## Differences from pdfmake
 
-- Extra API: `initWasm`, `initWasmSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,
+- Extra API: `initWasm`, `createPdfSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,
   `getPageCount()`/`pageCount`, the `signal` option, font sources as bytes
   (`{ Roboto: { normal: uint8Array } }`), async URL access policies, the
   `unbreakableOverflow` document setting, and `table.columnAlignments` (the alignment of

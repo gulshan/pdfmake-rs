@@ -33,6 +33,29 @@ export function toReadableStream(bytes: Uint8Array): ReadableStream<Uint8Array> 
 }
 
 /**
+ * The document returned by `createPdfSync`: generated on first use and cached (a failed
+ * generation is retried by the next call). `wrap` turns the bytes into the platform's buffer.
+ */
+export function syncDocument<B extends Uint8Array>(
+  generate: () => Rendered,
+  wrap: (bytes: Uint8Array) => B,
+  base64: (buffer: B) => string,
+) {
+  let rendered: Rendered | undefined;
+  const main = () => (rendered ??= generate());
+  const buffer = () => wrap(main().bytes);
+  return {
+    get pageCount(): number {
+      return main().pageCount;
+    },
+    getBuffer: buffer,
+    getBase64: () => base64(buffer()),
+    getDataUrl: () => toDataUrl(base64(buffer())),
+    getBlob: () => toBlob(buffer()),
+  };
+}
+
+/**
  * Generates the PDF on first use and caches it. `print()` needs a variant with an
  * `/OpenAction`, generated separately unless the document already has one.
  */

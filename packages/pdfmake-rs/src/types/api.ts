@@ -68,9 +68,6 @@ export type UrlProtocolHandler = (
 /** Source of the `.wasm` binary: bytes, a compiled module, a URL or a `fetch` response. */
 export type WasmSource = BufferSource | WebAssembly.Module | URL | string | Response | Promise<Response>;
 
-/** Source accepted by synchronous initialization: bytes or a compiled module. */
-export type WasmSyncSource = BufferSource | WebAssembly.Module;
-
 /** Configuration shared by every pdfmake-rs entry point (pdfmake's global settings). */
 export interface PdfMakeConfig {
   /** Registered font families. Assigning replaces them, like `setFonts`. */
@@ -108,9 +105,9 @@ export interface PdfMakeConfig {
   setUrlResourceConcurrency(limit: number): void;
 
   /**
-   * pdfmake-rs extension: loads the WebAssembly module now instead of on first use.
-   * `source` replaces the default lookup (next to this module); it is ignored once
-   * loading has started.
+   * pdfmake-rs extension: loads the WebAssembly module now instead of on first use (in
+   * browsers, `createPdfSync` needs it loaded first). `source` replaces the default lookup
+   * (next to this module); it is ignored once loading has started.
    */
   initWasm(source?: WasmSource): Promise<void>;
 
@@ -142,14 +139,10 @@ export interface OutputDocumentBrowser extends OutputDocument {
   print(win?: Window | null): Promise<void>;
 }
 
-/** pdfmake-compatible API for browsers (`import pdfMake from "pdfmake-rs"`). */
-export interface PdfMakeBrowser extends PdfMakeConfig {
-  createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentBrowser;
-  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
-  render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Uint8Array>;
-}
-
-/** Generated document (sync API). The PDF is generated once, on first use. */
+/**
+ * Generated document (`createPdfSync`). The PDF is generated once, on first use; errors are
+ * thrown from there.
+ */
 export interface OutputDocumentSync {
   readonly pageCount: number;
   getBuffer(): Uint8Array;
@@ -158,21 +151,17 @@ export interface OutputDocumentSync {
   getBlob(): Blob;
 }
 
-export interface OutputDocumentBrowserSync extends OutputDocumentSync {
-  download(defaultFileName?: string): void;
-  open(win?: Window | null): void;
-  print(win?: Window | null): void;
-}
-
-/**
- * Synchronous API for browsers (`import pdfMake from "pdfmake-rs/sync"`). Load the module
- * first with `await initWasm()` or `initWasmSync(bytes)`. URLs are not downloaded:
- * referenced files must be in the VFS or be `data:` URLs.
- */
-export interface PdfMakeBrowserSync extends PdfMakeConfig {
-  /** Loads the WebAssembly module from bytes or a compiled module, synchronously. */
-  initWasmSync(source: WasmSyncSource): void;
-  createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentBrowserSync;
+/** pdfmake-compatible API for browsers (`import pdfMake from "pdfmake-rs"`). */
+export interface PdfMakeBrowser extends PdfMakeConfig {
+  createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentBrowser;
   /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
+  render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Uint8Array>;
+  /**
+   * pdfmake-rs extension: `createPdf` without promises. Needs `await initWasm()` first, and
+   * does not download URLs: referenced files must be in the VFS (also under their URL) or be
+   * `data:` URLs. `signal` is only checked before rendering.
+   */
+  createPdfSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentSync;
+  /** pdfmake-rs extension: `createPdfSync(docDefinition, options).getBuffer()`. */
   renderSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Uint8Array;
 }

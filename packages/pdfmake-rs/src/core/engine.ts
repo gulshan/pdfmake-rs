@@ -265,7 +265,7 @@ export async function downloadUrls(
   await abortable(Promise.all(waits), signal);
 }
 
-/** Sync API: URLs must already be in the VFS (added by the user or cached). */
+/** `createPdfSync`: URLs must already be in the VFS (added by the user or cached). */
 export function requireUrls(engine: Engine, refs: ResourceRefs, held: string[]): void {
   const missing: string[] = [];
   for (const { url } of refs.urls) {
@@ -279,7 +279,7 @@ export function requireUrls(engine: Engine, refs: ResourceRefs, held: string[]):
   if (missing.length > 0) {
     throw new PdfMakeError(
       "SYNC_DOWNLOAD",
-      `The sync API cannot download URLs; add these files with addVirtualFileSystem() or use the async API: ${missing.join(", ")}`,
+      `createPdfSync cannot download URLs; add these files with addVirtualFileSystem() or use createPdf: ${missing.join(", ")}`,
     );
   }
 }

@@ -19,7 +19,6 @@ const tick = () => new Promise((resolve) => setTimeout(resolve, 10));
 
 describe.skipIf(!built)("api extras", async () => {
   const node = await import("../src/node.js");
-  const sync = await import("../src/node-sync.js");
 
   it("renders in one call and reports page counts", async () => {
     const pdfMake = node.createPdfMake();
@@ -28,8 +27,8 @@ describe.skipIf(!built)("api extras", async () => {
     expect(await pdfMake.createPdf(twoPages).getPageCount()).toBe(2);
     expect((await node.render(twoPages)).equals(bytes)).toBe(true);
 
-    expect(sync.createPdfMake().renderSync(twoPages).equals(bytes)).toBe(true);
-    expect(sync.renderSync(twoPages).equals(bytes)).toBe(true);
+    expect(node.createPdfMake().renderSync(twoPages).equals(bytes)).toBe(true);
+    expect(node.renderSync(twoPages).equals(bytes)).toBe(true);
   });
 
   it("cancels documents with an AbortSignal, keeping downloads other documents share", async () => {
@@ -68,7 +67,7 @@ describe.skipIf(!built)("api extras", async () => {
     expect(cancelledDownloads).toBe(1);
 
     await expect(pdfMake.render(doc, { signal: AbortSignal.abort(new Error("early")) })).rejects.toThrow("early");
-    expect(() => sync.createPdfMake().renderSync(twoPages, { signal: AbortSignal.abort(new Error("sync")) })).toThrow(
+    expect(() => node.createPdfMake().renderSync(twoPages, { signal: AbortSignal.abort(new Error("sync")) })).toThrow(
       "sync",
     );
   });
@@ -79,9 +78,9 @@ describe.skipIf(!built)("api extras", async () => {
     pdfMake.dispose();
     await expect(pdfMake.render(twoPages)).rejects.toThrow(/disposed/);
 
-    let escaped: ReturnType<typeof sync.createPdfMake> | undefined;
+    let escaped: ReturnType<typeof node.createPdfMake> | undefined;
     {
-      using scoped = sync.createPdfMake();
+      using scoped = node.createPdfMake();
       expect(scoped.renderSync(twoPages).length).toBeGreaterThan(0);
       escaped = scoped;
     }
@@ -114,9 +113,9 @@ describe.skipIf(!built)("api extras", async () => {
       ["b", { text: "22", alignment: "center" }],
     ]);
     // A known property: strict mode accepts it.
-    const bytes = sync.renderSync(withColumns as never, { strict: true });
-    expect(bytes.equals(sync.renderSync(perCell as never))).toBe(true);
-    expect(bytes.equals(sync.renderSync(table(undefined, withColumns.content[0].table.body) as never))).toBe(false);
+    const bytes = node.renderSync(withColumns as never, { strict: true });
+    expect(bytes.equals(node.renderSync(perCell as never))).toBe(true);
+    expect(bytes.equals(node.renderSync(table(undefined, withColumns.content[0].table.body) as never))).toBe(false);
   });
 
   it("calls table line style callbacks and renders their dashes", () => {
@@ -134,7 +133,7 @@ describe.skipIf(!built)("api extras", async () => {
         },
       ],
     });
-    const dashed = sync.renderSync(
+    const dashed = node.renderSync(
       doc({
         hLineStyle: (i: number, table: { table: { body: unknown[] } }) => {
           calls.push(["h", i, table.table.body.length]);
@@ -150,9 +149,9 @@ describe.skipIf(!built)("api extras", async () => {
     expect(calls.filter((c) => c[0] === "h").map((c) => c[1])).toEqual([0, 1, 2]);
     expect(calls.filter((c) => c[0] === "h").every((c) => c[2] === 2)).toBe(true);
     expect(calls.filter((c) => c[0] === "v").map((c) => c[1])).toEqual([0, 1, 2]);
-    const solid = sync.renderSync(doc() as never);
+    const solid = node.renderSync(doc() as never);
     expect(dashed.equals(solid)).toBe(false);
-    expect(sync.renderSync(doc({ hLineStyle: () => null }) as never).equals(solid)).toBe(true);
+    expect(node.renderSync(doc({ hLineStyle: () => null }) as never).equals(solid)).toBe(true);
   });
 
   it("renders watermarks, sup/sub, noWrap, decoration styles and table alignment", () => {
@@ -166,9 +165,9 @@ describe.skipIf(!built)("api extras", async () => {
       ],
     };
     // Supported properties: strict mode accepts them.
-    const bytes = sync.renderSync(doc as never, { strict: true });
+    const bytes = node.renderSync(doc as never, { strict: true });
     const { watermark: _, ...unmarked } = doc;
-    expect(bytes.equals(sync.renderSync(unmarked as never))).toBe(false);
+    expect(bytes.equals(node.renderSync(unmarked as never))).toBe(false);
   });
 
   it("renders tables of contents and page references", () => {
@@ -181,23 +180,23 @@ describe.skipIf(!built)("api extras", async () => {
       styles: { h: { fontSize: 18 } },
     });
     // Supported properties (including mixed style arrays): strict mode accepts them.
-    expect(sync.renderSync(doc("one") as never, { strict: true }).length).toBeGreaterThan(0);
-    expect(() => sync.renderSync(doc("missing") as never)).toThrow(/Page reference id not found: missing/);
+    expect(node.renderSync(doc("one") as never, { strict: true }).length).toBeGreaterThan(0);
+    expect(() => node.renderSync(doc("missing") as never)).toThrow(/Page reference id not found: missing/);
   });
 
   it("renders QR codes", () => {
     const doc = (qr: object) => ({ content: [{ qr: "https://example.com", ...qr }] });
-    const plain = sync.renderSync(doc({}) as never, { strict: true });
-    const styled = sync.renderSync(
+    const plain = node.renderSync(doc({}) as never, { strict: true });
+    const styled = node.renderSync(
       doc({ fit: 120, eccLevel: "H", foreground: "#1a237e", background: "#e8eaf6", padding: 2 }) as never,
       { strict: true },
     );
     expect(styled.equals(plain)).toBe(false);
-    expect(() => sync.renderSync(doc({ mode: "numeric" }) as never)).toThrow(/QR code: invalid data format/);
+    expect(() => node.renderSync(doc({ mode: "numeric" }) as never)).toThrow(/QR code: invalid data format/);
   });
 
   it("writes info dates and document settings", () => {
-    const pdfMake = sync.createPdfMake();
+    const pdfMake = node.createPdfMake();
     const out = Buffer.from(
       pdfMake.renderSync(
         {
@@ -221,7 +220,7 @@ describe.skipIf(!built)("api extras", async () => {
   it("embeds files and attachments from bytes, data URLs and the VFS", () => {
     const text = (bytes: Uint8Array) => Buffer.from(bytes).toString("latin1");
     const csv = new TextEncoder().encode("a,b\n1,2\n");
-    const pdfMake = sync.createPdfMake();
+    const pdfMake = node.createPdfMake();
     pdfMake.addVirtualFileSystem({ "notes.txt": btoa("Embedded notes") });
     const doc = {
       files: {
@@ -245,8 +244,8 @@ describe.skipIf(!built)("api extras", async () => {
   });
 
   it("uses the first registered family when Roboto is not registered", () => {
-    const baseFont = (fonts: Parameters<ReturnType<typeof sync.createPdfMake>["setFonts"]>[0]) => {
-      const pdfMake = sync.createPdfMake();
+    const baseFont = (fonts: Parameters<ReturnType<typeof node.createPdfMake>["setFonts"]>[0]) => {
+      const pdfMake = node.createPdfMake();
       pdfMake.setFonts(fonts);
       return Buffer.from(pdfMake.renderSync({ compress: false, content: ["x"] }))
         .toString("latin1")

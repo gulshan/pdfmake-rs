@@ -7,7 +7,7 @@ const read = (file: string) => readFileSync(new URL(`./Roboto/${file}`, import.m
 /**
  * Roboto 3.016 (SIL Open Font License 1.1, see `Roboto/OFL.txt`), read from the files next
  * to this module. The bytes are passed directly, so local access policies do not apply and
- * the sync API works too.
+ * `createPdfSync` works too.
  */
 const roboto: TFontContainer = {
   fonts: {

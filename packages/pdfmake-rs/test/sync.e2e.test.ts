@@ -1,4 +1,5 @@
-// End-to-end: browser sync entry, run in Node.js. Requires `pnpm build:wasm`.
+// End-to-end: the browser entry's createPdfSync, run in Node.js. Requires `pnpm build:wasm`.
+// Runs in its own module graph (vitest isolates test files), so the module starts unloaded.
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,16 +9,19 @@ const here = path.dirname(fileURLToPath(import.meta.url));
 const wasmPath = path.join(here, "..", "src", "wasm", "pdfmake_wasm_bg.wasm");
 const built = fs.existsSync(wasmPath) && fs.existsSync(path.join(here, "..", "src", "wasm", "pdfmake_wasm.js"));
 
-describe.skipIf(!built)("browser sync entry", async () => {
-  const { default: pdfMake } = await import("../src/sync.js");
+describe.skipIf(!built)("browser createPdfSync", async () => {
+  const { default: pdfMake, renderSync } = await import("../src/index.js");
 
-  it("needs the module loaded first, then renders synchronously", () => {
-    const doc = pdfMake.createPdf({ content: ["Hello"] });
-    expect(() => doc.getBuffer()).toThrow(/initWasm/);
+  it("needs initWasm() first, then renders synchronously", async () => {
+    const doc = pdfMake.createPdfSync({ content: ["Hello"] });
+    expect(() => doc.getBuffer()).toThrow(/await pdfMake\.initWasm\(\)/);
 
-    pdfMake.initWasmSync(fs.readFileSync(wasmPath));
-    const bytes = pdfMake.createPdf({ content: ["Hello"] }).getBuffer();
+    await pdfMake.initWasm(fs.readFileSync(wasmPath));
+    const bytes = pdfMake.createPdfSync({ content: ["Hello"] }).getBuffer();
     expect(Buffer.from(bytes).toString("latin1").startsWith("%PDF-")).toBe(true);
-    expect(pdfMake.createPdf({ content: ["Hello"] }).getDataUrl()).toMatch(/^data:application\/pdf;base64,JVBERi0/);
+    expect(pdfMake.createPdfSync({ content: ["Hello"] }).getDataUrl()).toMatch(/^data:application\/pdf;base64,JVBERi0/);
+    expect(renderSync({ content: ["Hello"] })).toEqual(bytes);
+    // The async API on the same instance gives the same document.
+    expect(await pdfMake.createPdf({ content: ["Hello"] }).getBuffer()).toEqual(bytes);
   });
 });

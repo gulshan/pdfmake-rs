@@ -22,7 +22,6 @@ async function caught(fn: () => unknown): Promise<any> {
 
 describe.skipIf(!built)("errors", async () => {
   const node = await import("../src/node.js");
-  const sync = await import("../src/node-sync.js");
   const { PdfMakeError } = node;
 
   it("gives engine errors a code and keeps their messages", async () => {
@@ -81,7 +80,7 @@ describe.skipIf(!built)("errors", async () => {
     pdfMake.setLocalAccessPolicy(() => false);
     expect((await caught(() => pdfMake.render({ content: [{ image }] }))).code).toBe("LOCAL_ACCESS_DENIED");
 
-    expect((await caught(() => sync.renderSync({ content: [{ image: "https://example.com/a.png" }] }))).code).toBe(
+    expect((await caught(() => node.renderSync({ content: [{ image: "https://example.com/a.png" }] }))).code).toBe(
       "SYNC_DOWNLOAD",
     );
     pdfMake.dispose();
@@ -106,7 +105,7 @@ describe.skipIf(!built)("errors", async () => {
     ]);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(sync.renderSync(doc, { strict: "warn" }).length).toBeGreaterThan(0);
+    expect(node.renderSync(doc, { strict: "warn" }).length).toBeGreaterThan(0);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("content[1].colour (unknown)"));
     warn.mockRestore();
 

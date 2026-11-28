@@ -15,7 +15,7 @@ const baseFonts = (pdf: string) =>
   [...new Set([...pdf.matchAll(/\/BaseFont \/([\w+-]+)/g)].map((m) => m[1]))].toSorted();
 
 describe.skipIf(!built)("fonts", async () => {
-  const node = await import("../src/node-sync.js");
+  const node = await import("../src/node.js");
   const browser = await import("../src/index.js");
   await browser.default.initWasm(fs.readFileSync(wasmPath));
 
@@ -27,7 +27,7 @@ describe.skipIf(!built)("fonts", async () => {
       defaultStyle: { font: "Times" },
       content: [{ text: "AVATAR € café", bold: true }, "plain", { text: "mono", font: "Courier" }],
     };
-    const pdf = latin1(pdfMake.createPdf(doc).getBuffer());
+    const pdf = latin1(pdfMake.createPdfSync(doc).getBuffer());
     expect(baseFonts(pdf)).toEqual(["Courier", "Times-Bold", "Times-Roman"]);
     expect(pdf).toContain("/Encoding /WinAnsiEncoding");
     expect(pdf).not.toContain("/FontFile2");
@@ -39,7 +39,7 @@ describe.skipIf(!built)("fonts", async () => {
     const pdf = latin1(
       node
         .createPdfMake()
-        .createPdf({ compress: false, content: ["Hello"] })
+        .createPdfSync({ compress: false, content: ["Hello"] })
         .getBuffer(),
     );
     expect(baseFonts(pdf)).toEqual(["Helvetica"]);
@@ -65,7 +65,7 @@ describe.skipIf(!built)("fonts", async () => {
     const pdfMake = node.createPdfMake();
     return import("../src/fonts/roboto-node.js").then(({ default: roboto }) => {
       pdfMake.addFontContainer(roboto);
-      const pdf = latin1(pdfMake.createPdf({ compress: false, content: [{ text: "Hi", bold: true }] }).getBuffer());
+      const pdf = latin1(pdfMake.createPdfSync({ compress: false, content: [{ text: "Hi", bold: true }] }).getBuffer());
       expect(baseFonts(pdf)).toEqual([expect.stringMatching(/^[A-Z]{6}\+Roboto-Medium$/)]);
     });
   });
@@ -86,7 +86,7 @@ describe.skipIf(!built)("fonts", async () => {
       const { default: roboto } = await import("../dist/fonts/roboto-vfs.js");
       const pdfMake = node.createPdfMake();
       pdfMake.addFontContainer(roboto);
-      const pdf = latin1(pdfMake.createPdf({ compress: false, content: ["Hi"] }).getBuffer());
+      const pdf = latin1(pdfMake.createPdfSync({ compress: false, content: ["Hi"] }).getBuffer());
       expect(baseFonts(pdf)).toEqual([expect.stringMatching(/^[A-Z]{6}\+Roboto/)]);
     },
   );

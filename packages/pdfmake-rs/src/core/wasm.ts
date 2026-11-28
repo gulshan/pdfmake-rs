@@ -1,10 +1,13 @@
 // The wasm-bindgen module is one per JS realm: every entry point and every `createPdfMake()`
 // instance shares it, so loading happens at most once.
 import init, { initSync, WasmPdfMake } from "../wasm/pdfmake_wasm.js";
-import type { WasmSource, WasmSyncSource } from "../types/index.js";
+import type { WasmSource } from "../types/index.js";
 import { PdfMakeError } from "./errors.js";
 
 export { WasmPdfMake };
+
+/** Bytes or a compiled module: what synchronous loading accepts. */
+type WasmSyncSource = BufferSource | WebAssembly.Module;
 
 let loaded = false;
 let loading: Promise<void> | null = null;

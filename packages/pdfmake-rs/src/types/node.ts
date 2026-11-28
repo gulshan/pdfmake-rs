@@ -1,6 +1,6 @@
 import type { Readable } from "node:stream";
 import type { TDocumentDefinitions } from "./document.js";
-import type { CreatePdfOptions, PdfMakeConfig, WasmSyncSource } from "./api.js";
+import type { CreatePdfOptions, OutputDocumentSync, PdfMakeConfig } from "./api.js";
 
 /** Decides whether a local file may be read; without a policy every file is allowed. */
 export type LocalAccessPolicy = (path: string) => boolean;
@@ -25,29 +25,17 @@ export interface PdfMakeNode extends PdfMakeConfig {
   createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentNode;
   /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
   render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Buffer>;
-}
-
-/** Generated document (Node.js, sync API). */
-export interface OutputDocumentNodeSync {
-  readonly pageCount: number;
-  getBuffer(): Buffer;
-  getBase64(): string;
-  getDataUrl(): string;
-  getBlob(): Blob;
-  /** Writes the PDF to a file. */
-  write(filename: string): void;
-}
-
-/**
- * Synchronous API for Node.js (`import pdfMake from "pdfmake-rs/sync"`). The WebAssembly
- * module loads on first use. URLs are not downloaded: referenced files must be in the VFS,
- * on disk, or be `data:` URLs.
- */
-export interface PdfMakeNodeSync extends PdfMakeConfig {
-  /** Loads the WebAssembly module now (it otherwise loads on first use). */
-  initWasmSync(source?: WasmSyncSource): void;
-  setLocalAccessPolicy(policy: LocalAccessPolicy | null | undefined): void;
-  createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentNodeSync;
-  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
+  /**
+   * pdfmake-rs extension: `createPdf` without promises. The WebAssembly module loads on
+   * first use. URLs are not downloaded: referenced files must be in the VFS (also under their
+   * URL), on disk, or be `data:` URLs. `signal` is only checked before rendering.
+   */
+  createPdfSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentNodeSync;
+  /** pdfmake-rs extension: `createPdfSync(docDefinition, options).getBuffer()`. */
   renderSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Buffer;
+}
+
+/** Generated document (Node.js, `createPdfSync`). */
+export interface OutputDocumentNodeSync extends OutputDocumentSync {
+  getBuffer(): Buffer;
 }

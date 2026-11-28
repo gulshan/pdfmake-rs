@@ -1,4 +1,4 @@
-// End-to-end: Node.js entry points (async and sync) -> wasm-bindgen module -> Rust core.
+// End-to-end: Node.js entry (createPdf and createPdfSync) -> wasm-bindgen module -> Rust core.
 // Requires `pnpm build:wasm` (skipped when src/wasm is not built).
 import fs from "node:fs";
 import os from "node:os";
@@ -130,25 +130,42 @@ describe.skipIf(!built)("node entry (async)", async () => {
   });
 });
 
-describe.skipIf(!built)("node entry (sync)", async () => {
-  const { createPdfMake } = await import("../src/node-sync.js");
+describe.skipIf(!built)("node entry (createPdfSync)", async () => {
+  const { createPdfMake } = await import("../src/node.js");
 
-  it("renders synchronously with a page count and writes files", () => {
+  it("renders synchronously with a page count", async () => {
     const pdfMake = createPdfMake();
-    const doc = pdfMake.createPdf({ content: [{ text: "one", pageBreak: "after" }, "two"] });
+    const twoPages = { content: [{ text: "one", pageBreak: "after" as const }, "two"] };
+    const doc = pdfMake.createPdfSync(twoPages);
     const buffer = doc.getBuffer();
     expect(Buffer.isBuffer(buffer)).toBe(true);
     expect(doc.pageCount).toBe(2);
-    const file = path.join(tmp, "sync.pdf");
-    doc.write(file);
-    expect(fs.readFileSync(file).equals(buffer)).toBe(true);
     expect(doc.getBase64()).toBe(buffer.toString("base64"));
+    expect(doc.getDataUrl()).toBe(`data:application/pdf;base64,${buffer.toString("base64")}`);
+    expect(doc.getBlob().size).toBe(buffer.length);
+    expect(pdfMake.renderSync(twoPages).equals(await pdfMake.render(twoPages))).toBe(true);
+  });
+
+  it("shares fonts, files and downloaded URLs with createPdf", async () => {
+    const pdfMake = createPdfMake();
+    pdfMake.addVirtualFileSystem({ "custom.ttf": fs.readFileSync(robotoPath) });
+    pdfMake.addFonts({ Custom: { normal: "custom.ttf" } });
+    const custom = { compress: false, defaultStyle: { font: "Custom" }, content: ["x"] };
+    expect(pdfMake.renderSync(custom).toString("latin1")).toMatch(/\/BaseFont \/[A-Z]{6}\+Roboto/);
+
+    pdfMake.setUrlAccessPolicy(() => true);
+    pdfMake.setUrlResourceCaching(true);
+    pdfMake.registerUrlProtocol("test", async () => PNG_1X1);
+    const remote = { content: [{ image: "test://dot.png" }] };
+    expect(() => pdfMake.renderSync(remote)).toThrow(/cannot download URLs/);
+    await pdfMake.render(remote);
+    expect(pdfMake.createPdfSync(remote).pageCount).toBe(1);
   });
 
   it("calls document callbacks synchronously", () => {
     const pdfMake = createPdfMake();
     const pages: number[] = [];
-    const doc = pdfMake.createPdf({
+    const doc = pdfMake.createPdfSync({
       footer: (page) => {
         pages.push(page);
         return `${page}`;
@@ -162,8 +179,10 @@ describe.skipIf(!built)("node entry (sync)", async () => {
   it("refuses to download URLs but uses VFS entries named by URL", () => {
     const pdfMake = createPdfMake();
     const doc = { content: [{ image: "https://example.com/dot.png" }] };
-    expect(() => pdfMake.createPdf(doc).getBuffer()).toThrow(/cannot download URLs.*https:\/\/example\.com\/dot\.png/);
+    expect(() => pdfMake.createPdfSync(doc).getBuffer()).toThrow(
+      /cannot download URLs.*https:\/\/example\.com\/dot\.png/,
+    );
     pdfMake.addVirtualFileSystem({ "https://example.com/dot.png": new Uint8Array(PNG_1X1) });
-    expect(pdfMake.createPdf(doc).pageCount).toBe(1);
+    expect(pdfMake.createPdfSync(doc).pageCount).toBe(1);
   });
 });

@@ -1,4 +1,5 @@
-// End-to-end: TS facade -> wasm-bindgen module -> Rust core, in Node.
+// End-to-end: the pdfmake-compatible browser API (pdfmake-rs/compat) -> wasm-bindgen module -> Rust
+// core, run in Node.js.
 // Requires `pnpm build:wasm` (skipped when src/wasm is not built).
 import fs from "node:fs";
 import path from "node:path";
@@ -23,13 +24,13 @@ const shownText = (pdf: string) =>
     .join("\n");
 const pageCount = (pdf: string) => (pdf.match(/\/Type \/Page(?!s)/g) ?? []).length;
 
-describe.skipIf(!built)("wasm end-to-end", () => {
+describe.skipIf(!built)("browser compat entry (pdfmake API)", () => {
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   let pdfMake: any;
 
   beforeAll(async () => {
-    pdfMake = (await import("../src/index.js")).default;
-    await pdfMake.initWasm(fs.readFileSync(wasmPath));
+    pdfMake = (await import("../src/compat.js")).default;
+    await (await import("../src/index.js")).initWasm(fs.readFileSync(wasmPath));
   });
 
   it("renders a document with header/footer callbacks and progress", async () => {

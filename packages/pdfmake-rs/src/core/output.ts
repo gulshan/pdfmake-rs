@@ -1,5 +1,4 @@
-// Conversions of generated PDF bytes, and lazy one-time generation shared by output documents.
-import type { Rendered } from "./engine.js";
+// Conversions of generated PDF bytes, and lazy one-time generation for the compat documents.
 
 const PDF_MIME = "application/pdf";
 
@@ -33,36 +32,10 @@ export function toReadableStream(bytes: Uint8Array): ReadableStream<Uint8Array> 
 }
 
 /**
- * The document returned by `createPdfSync`: generated on first use and cached (a failed
- * generation is retried by the next call). `wrap` turns the bytes into the platform's buffer.
- */
-export function syncDocument<B extends Uint8Array>(
-  generate: () => Rendered,
-  wrap: (bytes: Uint8Array) => B,
-  base64: (buffer: B) => string,
-) {
-  let rendered: Rendered | undefined;
-  const main = () => (rendered ??= generate());
-  const buffer = () => wrap(main().bytes);
-  return {
-    get pageCount(): number {
-      return main().pageCount;
-    },
-    getBuffer: buffer,
-    getBase64: () => base64(buffer()),
-    getDataUrl: () => toDataUrl(base64(buffer())),
-    getBlob: () => toBlob(buffer()),
-  };
-}
-
-/**
- * Generates the PDF on first use and caches it. `print()` needs a variant with an
+ * Creates the document on first use and caches it. `print()` needs a variant with an
  * `/OpenAction`, generated separately unless the document already has one.
  */
-export function once<T extends Rendered | Promise<Rendered>>(
-  generate: (openActionAsPrint: boolean) => T,
-  openActionAsPrint: boolean,
-) {
+export function once<T>(generate: (openActionAsPrint: boolean) => T, openActionAsPrint: boolean) {
   let main: T | undefined;
   let printable: T | undefined;
   return {

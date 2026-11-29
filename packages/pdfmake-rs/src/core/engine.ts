@@ -1,5 +1,5 @@
 // pdfmake-rs engine state and the operations on it, shared by all entry points.
-import { PdfMakeError, fromWasmError } from "./errors.js";
+import { PdfError, fromWasmError } from "./errors.js";
 import type {
   CreatePdfOptions,
   CustomTableLayout,
@@ -27,12 +27,12 @@ interface LoadedFile {
   controller?: AbortController;
 }
 
-export interface Engine {
+export interface EngineState {
   /** Created on first render, once the WebAssembly module is loaded. */
   instance: WasmPdfMake | null;
   /** VFS writes made before `instance` exists. */
   pending: Map<string, Uint8Array>;
-  /** Fonts as given by the user (returned by `pdfMake.fonts`). */
+  /** Fonts as given by the user (returned by `engine.fonts`). */
   fonts: TFontDictionary;
   /** Fonts with byte sources replaced by VFS names, as sent to Rust. */
   fontFiles: Record<string, Record<string, string>>;
@@ -44,7 +44,7 @@ export interface Engine {
   defaultFamilies: Set<string>;
   /** Family names last sent to the WebAssembly instance. */
   sentFamilies: string;
-  /** The object last assigned to `pdfMake.vfs`. */
+  /** The object last assigned to `engine.vfs`. */
   vfs: TVirtualFileSystem;
   tableLayouts: Record<string, CustomTableLayout>;
   progressCallback: ProgressCallback | null;
@@ -68,8 +68,8 @@ export const PDFMAKE_BROWSER_FONTS: TFontDictionary = {
 };
 
 /** `defaultFonts`: registered like pdfmake's, but only used once their files are added. */
-export function createEngine(defaultFonts: TFontDictionary = {}): Engine {
-  const engine: Engine = {
+export function createEngine(defaultFonts: TFontDictionary = {}): EngineState {
+  const engine: EngineState = {
     instance: null,
     pending: new Map(),
     fonts: {},
@@ -94,7 +94,7 @@ export function createEngine(defaultFonts: TFontDictionary = {}): Engine {
 
 // ---------------------------------------------------------------- virtual file system
 
-export function writeFile(engine: Engine, name: string, bytes: Uint8Array): void {
+export function writeFile(engine: EngineState, name: string, bytes: Uint8Array): void {
   if (engine.instance) {
     engine.instance.addVfsFile(name, bytes);
   } else {
@@ -102,16 +102,16 @@ export function writeFile(engine: Engine, name: string, bytes: Uint8Array): void
   }
 }
 
-export function hasFile(engine: Engine, name: string): boolean {
+export function hasFile(engine: EngineState, name: string): boolean {
   return engine.pending.has(name) || (engine.instance?.hasVfsFile(name) ?? false);
 }
 
-export function removeFile(engine: Engine, name: string): void {
+export function removeFile(engine: EngineState, name: string): void {
   engine.pending.delete(name);
   engine.instance?.removeVfsFile(name);
 }
 
-export function addVirtualFileSystem(engine: Engine, vfs: TVirtualFileSystem): void {
+export function addVirtualFileSystem(engine: EngineState, vfs: TVirtualFileSystem): void {
   for (const [name, file] of Object.entries(vfs)) {
     writeFile(engine, name, decodeVirtualFile(file));
   }
@@ -120,7 +120,7 @@ export function addVirtualFileSystem(engine: Engine, vfs: TVirtualFileSystem): v
 // ---------------------------------------------------------------- fonts
 
 /** Stores byte font sources in the VFS and returns the family with file names only. */
-function fontFileNames(engine: Engine, family: string, sources: Record<string, FontSource | undefined>) {
+function fontFileNames(engine: EngineState, family: string, sources: Record<string, FontSource | undefined>) {
   const names: Record<string, string> = {};
   for (const [style, source] of Object.entries(sources)) {
     if (typeof source === "string") {
@@ -134,7 +134,7 @@ function fontFileNames(engine: Engine, family: string, sources: Record<string, F
   return names;
 }
 
-export function addFonts(engine: Engine, fonts: TFontDictionary): void {
+export function addFonts(engine: EngineState, fonts: TFontDictionary): void {
   engine.fonts = { ...engine.fonts, ...fonts };
   for (const [family, sources] of Object.entries(fonts)) {
     engine.fontFiles[family] = fontFileNames(engine, family, { ...sources });
@@ -143,7 +143,7 @@ export function addFonts(engine: Engine, fonts: TFontDictionary): void {
   engine.fontsChanged = true;
 }
 
-export function setFonts(engine: Engine, fonts: TFontDictionary): void {
+export function setFonts(engine: EngineState, fonts: TFontDictionary): void {
   engine.fonts = {};
   engine.fontFiles = {};
   engine.defaultFamilies.clear();
@@ -153,7 +153,7 @@ export function setFonts(engine: Engine, fonts: TFontDictionary): void {
 // ---------------------------------------------------------------- loaded files
 
 /** Marks `name` as used by one more document if the engine loaded it (it may still be downloading). */
-function reuseLoaded(engine: Engine, name: string, held: string[]): LoadedFile | undefined {
+function reuseLoaded(engine: EngineState, name: string, held: string[]): LoadedFile | undefined {
   const file = engine.loaded.get(name);
   if (file) {
     file.refs++;
@@ -167,7 +167,7 @@ function reuseLoaded(engine: Engine, name: string, held: string[]): LoadedFile |
  * otherwise `load` fetches them, with a signal that aborts once no document needs them.
  */
 export function trackLoaded(
-  engine: Engine,
+  engine: EngineState,
   name: string,
   url: boolean,
   held: string[],
@@ -197,7 +197,7 @@ export function trackLoaded(
 }
 
 /** Releases files used by a finished document; unused ones leave the VFS unless cached. */
-export function releaseLoaded(engine: Engine, held: string[]): void {
+export function releaseLoaded(engine: EngineState, held: string[]): void {
   for (const name of held) {
     const file = engine.loaded.get(name);
     if (!file || --file.refs > 0 || (file.url && file.done && engine.urlCaching)) {
@@ -213,7 +213,7 @@ export function releaseLoaded(engine: Engine, held: string[]): void {
 }
 
 /** Forgets downloaded URLs that no document is using. */
-export function clearUrlCache(engine: Engine): void {
+export function clearUrlCache(engine: EngineState): void {
   for (const [name, file] of engine.loaded) {
     if (file.url && file.refs === 0) {
       engine.loaded.delete(name);
@@ -240,7 +240,7 @@ function abortable<T>(promise: Promise<T>, signal: AbortSignal | undefined): Pro
  * releases `held`.
  */
 export async function downloadUrls(
-  engine: Engine,
+  engine: EngineState,
   refs: ResourceRefs,
   held: string[],
   signal?: AbortSignal,
@@ -265,27 +265,8 @@ export async function downloadUrls(
   await abortable(Promise.all(waits), signal);
 }
 
-/** `createPdfSync`: URLs must already be in the VFS (added by the user or cached). */
-export function requireUrls(engine: Engine, refs: ResourceRefs, held: string[]): void {
-  const missing: string[] = [];
-  for (const { url } of refs.urls) {
-    const loaded = engine.loaded.get(url);
-    if (loaded?.done) {
-      reuseLoaded(engine, url, held);
-    } else if (!hasFile(engine, url)) {
-      missing.push(url);
-    }
-  }
-  if (missing.length > 0) {
-    throw new PdfMakeError(
-      "SYNC_DOWNLOAD",
-      `createPdfSync cannot download URLs; add these files with addVirtualFileSystem() or use createPdf: ${missing.join(", ")}`,
-    );
-  }
-}
-
 /** Uses a previously loaded local file, or reports that it must be read. */
-export function needsLocalFile(engine: Engine, path: string, held: string[]): boolean {
+export function needsLocalFile(engine: EngineState, path: string, held: string[]): boolean {
   if (reuseLoaded(engine, path, held)) {
     return false;
   }
@@ -317,7 +298,7 @@ const isObject = (value: unknown): value is Record<string, unknown> =>
  * Frees the instance's WebAssembly memory (fonts and VFS files) and cancels its downloads.
  * Creating PDFs afterwards throws.
  */
-export function dispose(engine: Engine): void {
+export function dispose(engine: EngineState): void {
   engine.disposed = true;
   for (const file of engine.loaded.values()) {
     file.controller?.abort();
@@ -331,14 +312,14 @@ export function dispose(engine: Engine): void {
 /** Validates arguments like pdfmake does (synchronously, in `createPdf`). */
 export function validateArguments(docDefinition: unknown, options: unknown): void {
   if (!isObject(docDefinition)) {
-    throw new PdfMakeError("INVALID_ARGUMENT", "Parameter 'docDefinition' has an invalid type. Object expected.");
+    throw new PdfError("INVALID_ARGUMENT", "Parameter 'docDefinition' has an invalid type. Object expected.");
   }
   if (options !== undefined && !isObject(options)) {
-    throw new PdfMakeError("INVALID_ARGUMENT", "Parameter 'options' has an invalid type. Object expected.");
+    throw new PdfError("INVALID_ARGUMENT", "Parameter 'options' has an invalid type. Object expected.");
   }
 }
 
-export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Job {
+export function prepare(engine: EngineState, docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Job {
   const { sanitized, sanitizedTableLayouts, invokeCallback, callbackError } = extractCallbacks(docDefinition, {
     ...engine.tableLayouts,
     ...options?.tableLayouts,
@@ -355,9 +336,9 @@ export function prepare(engine: Engine, docDefinition: TDocumentDefinitions, opt
   };
 }
 
-function instance(engine: Engine): WasmPdfMake {
+function instance(engine: EngineState): WasmPdfMake {
   if (engine.disposed) {
-    throw new PdfMakeError("DISPOSED", "This pdfmake instance has been disposed");
+    throw new PdfError("DISPOSED", "This pdfmake instance has been disposed");
   }
   engine.instance ??= new WasmPdfMake();
   for (const [name, bytes] of engine.pending) {
@@ -383,7 +364,7 @@ function instance(engine: Engine): WasmPdfMake {
 }
 
 /** `strict` option: reports properties the engine ignores (before any download). */
-export function checkProperties(engine: Engine, job: Job): void {
+export function checkProperties(engine: EngineState, job: Job): void {
   if (job.strict) {
     let paths: string[];
     try {
@@ -396,7 +377,7 @@ export function checkProperties(engine: Engine, job: Job): void {
 }
 
 /** Renders a prepared document; the WebAssembly module must be loaded. */
-export function render(engine: Engine, job: Job, openActionAsPrint: boolean): Rendered {
+export function render(engine: EngineState, job: Job, openActionAsPrint: boolean): Rendered {
   const wasm = instance(engine);
   let output;
   try {
@@ -410,7 +391,7 @@ export function render(engine: Engine, job: Job, openActionAsPrint: boolean): Re
     const thrown = job.callbackError();
     if (thrown !== undefined) {
       const message = thrown instanceof Error ? thrown.message : String(thrown);
-      throw new PdfMakeError("CALLBACK_ERROR", `A document callback threw: ${message}`, { cause: thrown });
+      throw new PdfError("CALLBACK_ERROR", `A document callback threw: ${message}`, { cause: thrown });
     }
     throw fromWasmError(error);
   }

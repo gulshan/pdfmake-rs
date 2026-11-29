@@ -1,4 +1,4 @@
-import { PdfMakeError } from "./errors.js";
+import { PdfError } from "./errors.js";
 import type {
   UrlAccessPolicy,
   UrlProtocolHandler,
@@ -66,11 +66,11 @@ export async function resolveUrl(
       result = await handler(url, headers ?? {}, validate, signal);
     } catch (error) {
       // Aborts keep the signal's reason; other failures become DOWNLOAD_FAILED.
-      if (signal?.aborted || error instanceof PdfMakeError) {
+      if (signal?.aborted || error instanceof PdfError) {
         throw error;
       }
       const message = error instanceof Error ? error.message : String(error);
-      throw new PdfMakeError("DOWNLOAD_FAILED", `Failed to fetch resource ${url}: ${message}`, { cause: error });
+      throw new PdfError("DOWNLOAD_FAILED", `Failed to fetch resource ${url}: ${message}`, { cause: error });
     }
     const { buffer, finalUrl } = handlerResult(url, result);
     // The handler may have followed redirects: the final URL must be allowed too.
@@ -88,7 +88,7 @@ export async function resolveUrl(
  */
 function policyValidator(resolver: UrlResolver): ValidateUrlAccessPolicy {
   const policy = resolver.policy;
-  const deny = (url: string) => new PdfMakeError("URL_ACCESS_DENIED", `URL access denied by policy: ${url}`);
+  const deny = (url: string) => new PdfError("URL_ACCESS_DENIED", `URL access denied by policy: ${url}`);
   return (url) => {
     if (!policy) {
       return;
@@ -120,13 +120,13 @@ function handlerResult(url: string, result: unknown): { buffer: Uint8Array; fina
   }
   const { buffer, url: finalUrl } = (result ?? {}) as Partial<UrlProtocolResult>;
   if (!(buffer instanceof Uint8Array) && !(buffer instanceof ArrayBuffer)) {
-    throw new PdfMakeError(
+    throw new PdfError(
       "DOWNLOAD_FAILED",
       `Invalid protocol handler response for ${url}: bytes or { buffer, url } expected`,
     );
   }
   if (typeof finalUrl !== "string" || finalUrl.trim() === "") {
-    throw new PdfMakeError(
+    throw new PdfError(
       "DOWNLOAD_FAILED",
       `Invalid protocol handler response for ${url}: 'url' must be a non-empty string`,
     );
@@ -155,10 +155,7 @@ export async function fetchUrl(
       const location = response.headers.get("location");
       await response.body?.cancel();
       if (!location) {
-        throw new PdfMakeError(
-          "DOWNLOAD_FAILED",
-          `Failed to fetch resource ${url}: redirect without a Location header`,
-        );
+        throw new PdfError("DOWNLOAD_FAILED", `Failed to fetch resource ${url}: redirect without a Location header`);
       }
       url = new URL(location, url).href;
       continue;
@@ -169,7 +166,7 @@ export async function fetchUrl(
     }
     if (!response.ok) {
       await response.body?.cancel();
-      throw new PdfMakeError(
+      throw new PdfError(
         "DOWNLOAD_FAILED",
         `Failed to fetch resource ${url}: ${response.status} ${response.statusText}`,
       );
@@ -177,5 +174,5 @@ export async function fetchUrl(
     const finalUrl = response.redirected ? response.url : url;
     return { buffer: new Uint8Array(await response.arrayBuffer()), url: finalUrl };
   }
-  throw new PdfMakeError("DOWNLOAD_FAILED", `Failed to fetch resource ${url}: too many redirects`);
+  throw new PdfError("DOWNLOAD_FAILED", `Failed to fetch resource ${url}: too many redirects`);
 }

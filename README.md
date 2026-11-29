@@ -6,21 +6,21 @@ WebAssembly, for browsers and Node.js) or natively from Rust.
 
 ## Repository layout
 
-| Path                  | What                                                                          |
-| --------------------- | ----------------------------------------------------------------------------- |
-| `crates/pdfmake-core` | The engine: document model, layout, PDF output, Rust builder API              |
-| `crates/pdfmake-wasm` | WebAssembly bindings                                                          |
-| `packages/pdfmake-rs` | The npm package, with pdfmake's API ([README](packages/pdfmake-rs/README.md)) |
-| `tests/parity`        | Tests that compare output with pdfmake ([README](tests/parity/README.md))     |
+| Path                  | What                                                                                            |
+| --------------------- | ----------------------------------------------------------------------------------------------- |
+| `crates/pdfmake-core` | The engine: document model, layout, PDF output, Rust builder API                                |
+| `crates/pdfmake-wasm` | WebAssembly bindings                                                                            |
+| `packages/pdfmake-rs` | The npm package; pdfmake's API in `pdfmake-rs/compat` ([README](packages/pdfmake-rs/README.md)) |
+| `tests/parity`        | Tests that compare output with pdfmake ([README](tests/parity/README.md))                       |
 
 ## Usage
 
 JavaScript:
 
 ```js
-import pdfMake from "pdfmake-rs";
+import { createPdf } from "pdfmake-rs";
 
-const pdf = pdfMake.createPdf({ content: ["Hello"] });
+const pdf = await createPdf({ content: ["Hello"] }); // loads, downloads and renders
 await pdf.write("hello.pdf"); // Node.js; pdf.download("hello.pdf") in a browser
 ```
 
@@ -33,6 +33,8 @@ use pdfmake_core::PdfMake;
 let doc = DocumentDefinition::new().content(nodes![text("Hello").bold()]);
 let pdf = PdfMake::new().render(&doc)?;
 ```
+
+Code written for pdfmake can import `pdfmake-rs/compat` instead, which has pdfmake's API.
 
 Fuller examples, the same invoice in both: [`invoice.ts`](packages/pdfmake-rs/examples/invoice.ts)
 (TypeScript) and [`invoice.rs`](crates/pdfmake-core/examples/invoice.rs) (Rust).

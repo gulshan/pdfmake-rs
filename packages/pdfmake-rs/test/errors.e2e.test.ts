@@ -1,4 +1,4 @@
-// End-to-end: PdfMakeError codes and the `strict` option. Requires `pnpm build:wasm`.
+// End-to-end: PdfError codes and the `strict` option. Requires `pnpm build:wasm`.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -22,13 +22,13 @@ async function caught(fn: () => unknown): Promise<any> {
 
 describe.skipIf(!built)("errors", async () => {
   const node = await import("../src/node.js");
-  const { PdfMakeError } = node;
+  const { PdfError } = node;
 
   it("gives engine errors a code and keeps their messages", async () => {
-    const pdfMake = node.createPdfMake();
+    const pdfMake = node.createPdfEngine();
     const missing = await caught(() => pdfMake.render({ content: [{ image: "missing.png" }] }));
-    expect(missing).toBeInstanceOf(PdfMakeError);
-    expect(missing).toMatchObject({ name: "PdfMakeError", code: "FILE_NOT_FOUND" });
+    expect(missing).toBeInstanceOf(PdfError);
+    expect(missing).toMatchObject({ name: "PdfError", code: "FILE_NOT_FOUND" });
     expect(missing.message).toMatch(/missing\.png/);
 
     const tall = { stack: Array.from({ length: 100 }, (_, i) => `line ${i}`), unbreakable: true };
@@ -57,7 +57,7 @@ describe.skipIf(!built)("errors", async () => {
   });
 
   it("codes errors raised by the JavaScript layer", async () => {
-    const pdfMake = node.createPdfMake();
+    const pdfMake = node.createPdfEngine();
     expect((await caught(() => pdfMake.createPdf(null as never))).code).toBe("INVALID_ARGUMENT");
     expect((await caught(() => pdfMake.addVirtualFileSystem({ a: { data: "x", encoding: "ucs2" } }))).code).toBe(
       "INVALID_ARGUMENT",
@@ -80,9 +80,6 @@ describe.skipIf(!built)("errors", async () => {
     pdfMake.setLocalAccessPolicy(() => false);
     expect((await caught(() => pdfMake.render({ content: [{ image }] }))).code).toBe("LOCAL_ACCESS_DENIED");
 
-    expect((await caught(() => node.renderSync({ content: [{ image: "https://example.com/a.png" }] }))).code).toBe(
-      "SYNC_DOWNLOAD",
-    );
     pdfMake.dispose();
     expect((await caught(() => pdfMake.render({ content: ["x"] }))).code).toBe("DISPOSED");
   });
@@ -105,7 +102,7 @@ describe.skipIf(!built)("errors", async () => {
     ]);
 
     const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect(node.renderSync(doc, { strict: "warn" }).length).toBeGreaterThan(0);
+    expect((await node.render(doc, { strict: "warn" })).length).toBeGreaterThan(0);
     expect(warn).toHaveBeenCalledWith(expect.stringContaining("content[1].colour (unknown)"));
     warn.mockRestore();
 

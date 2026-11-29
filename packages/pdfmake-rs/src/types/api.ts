@@ -17,17 +17,17 @@ export interface CreatePdfOptions {
   tableLayouts?: Record<string, CustomTableLayout>;
   /** Progress callback for this document only (0..1). */
   progressCallback?: ProgressCallback;
-  /** Makes the PDF open the print dialog when opened (used by `print()`). */
+  /** Makes the PDF open the print dialog when it is opened. */
   openActionAsPrint?: boolean;
   /**
-   * pdfmake-rs extension: cancels the document. Downloads that no other document waits for
-   * are aborted and the results reject with the signal's reason. Rendering itself runs in one
-   * synchronous step and is not interrupted.
+   * Cancels the document: `createPdf` rejects with the signal's reason, and downloads that no
+   * other document waits for are aborted. Rendering itself runs in one synchronous step and is
+   * not interrupted.
    */
   signal?: AbortSignal;
   /**
    * pdfmake-rs extension: report properties the engine ignores, before rendering. `true`
-   * rejects with a `PdfMakeError` (code `UNKNOWN_PROPERTIES`, details in `properties`);
+   * rejects with a `PdfError` (code `UNKNOWN_PROPERTIES`, details in `properties`);
    * `"warn"` logs them and renders. Each is `unsupported` (a pdfmake feature not rendered yet)
    * or `unknown` (not a pdfmake property, often a typo).
    */
@@ -65,8 +65,8 @@ export type UrlProtocolHandler = (
 /** Source of the `.wasm` binary: bytes, a compiled module, a URL or a `fetch` response. */
 export type WasmSource = BufferSource | WebAssembly.Module | URL | string | Response | Promise<Response>;
 
-/** Configuration shared by every pdfmake-rs entry point (pdfmake's global settings). */
-export interface PdfMakeConfig {
+/** An engine's fonts, files and settings (pdfmake's global settings). */
+export interface PdfEngineConfig {
   /** Registered font families. Assigning replaces them, like `setFonts`. */
   fonts: TFontDictionary;
   /**
@@ -102,63 +102,40 @@ export interface PdfMakeConfig {
   setUrlResourceConcurrency(limit: number): void;
 
   /**
-   * pdfmake-rs extension: loads the WebAssembly module now instead of on first use (in
-   * browsers, `createPdfSync` needs it loaded first). `source` replaces the default lookup
-   * (next to this module); it is ignored once loading has started.
-   */
-  initWasm(source?: WasmSource): Promise<void>;
-
-  /**
-   * pdfmake-rs extension: frees this instance's WebAssembly memory (fonts and VFS files) and
-   * cancels its downloads. Creating PDFs afterwards throws. Also `using pdfMake = createPdfMake()`.
+   * Frees this engine's WebAssembly memory (fonts and VFS files) and cancels its downloads.
+   * Creating PDFs afterwards fails. Also `using engine = createPdfEngine()`.
    */
   dispose(): void;
   [Symbol.dispose](): void;
 }
 
-/** Generated document (async API). The PDF is generated once, on first use. */
-export interface OutputDocument {
-  getBuffer(): Promise<Uint8Array>;
-  getBase64(): Promise<string>;
-  getDataUrl(): Promise<string>;
-  getBlob(): Promise<Blob>;
-  /** A web `ReadableStream` (pdfmake returns a pdfkit stream). */
-  getStream(): Promise<ReadableStream<Uint8Array>>;
-  /** pdfmake-rs extension. */
-  getPageCount(): Promise<number>;
-}
-
-export interface OutputDocumentBrowser extends OutputDocument {
-  download(defaultFileName?: string): Promise<void>;
-  /** Opens the PDF in `win` or a new window, which is opened before the PDF is generated. */
-  open(win?: Window | null): Promise<void>;
-  /** Like `open`, with a PDF that shows the print dialog. */
-  print(win?: Window | null): Promise<void>;
-}
-
 /**
- * Generated document (`createPdfSync`). The PDF is generated once, on first use; errors are
- * thrown from there.
+ * A generated PDF (browsers), from `await createPdf(...)`: everything it needed was loaded and
+ * the PDF is rendered, so its methods are synchronous.
  */
-export interface OutputDocumentSync {
+export interface PdfDocument {
   readonly pageCount: number;
   getBuffer(): Uint8Array;
   getBase64(): string;
   getDataUrl(): string;
   getBlob(): Blob;
+  getStream(): ReadableStream<Uint8Array>;
+  /** Saves the PDF with the browser's download mechanism. */
+  download(fileName?: string): void;
+  /**
+   * Shows the PDF in `win` or a new window. To print, create the PDF with
+   * `{ openActionAsPrint: true }`.
+   */
+  open(win?: Window | null): void;
 }
 
-/** pdfmake-compatible API for browsers (`import pdfMake from "pdfmake-rs"`). */
-export interface PdfMakeBrowser extends PdfMakeConfig {
-  createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentBrowser;
-  /** pdfmake-rs extension: `createPdf(docDefinition, options).getBuffer()`. */
-  render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Uint8Array>;
+/** A PDF engine for browsers (`import engine from "pdfmake-rs"`, or `createPdfEngine()`). */
+export interface PdfEngine extends PdfEngineConfig {
   /**
-   * pdfmake-rs extension: `createPdf` without promises. Needs `await initWasm()` first, and
-   * does not download URLs: referenced files must be in the VFS (also under their URL) or be
-   * `data:` URLs. `signal` is only checked before rendering.
+   * Loads the WebAssembly module, downloads URLs and renders the document, then resolves with
+   * the PDF; every error rejects here.
    */
-  createPdfSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): OutputDocumentSync;
-  /** pdfmake-rs extension: `createPdfSync(docDefinition, options).getBuffer()`. */
-  renderSync(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Uint8Array;
+  createPdf(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<PdfDocument>;
+  /** `(await createPdf(docDefinition, options)).getBuffer()`. */
+  render(docDefinition: TDocumentDefinitions, options?: CreatePdfOptions): Promise<Uint8Array>;
 }

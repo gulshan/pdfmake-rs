@@ -1,5 +1,5 @@
 // The `strict` option: reports document properties the engine ignores.
-import { PdfMakeError, type UnknownProperty } from "./errors.js";
+import { PdfError, type UnknownProperty } from "./errors.js";
 
 /**
  * pdfmake 0.3 properties the engine accepts but does not render yet (none at the moment);
@@ -7,7 +7,7 @@ import { PdfMakeError, type UnknownProperty } from "./errors.js";
  */
 const PDFMAKE_PROPERTIES = new Set<string>();
 
-/** Most properties listed in an error message; `PdfMakeError.properties` has all of them. */
+/** Most properties listed in an error message; `PdfError.properties` has all of them. */
 const MESSAGE_LIMIT = 10;
 
 export function classify(paths: readonly string[]): UnknownProperty[] {
@@ -32,6 +32,6 @@ export function reportUnknownProperties(paths: readonly string[], strict: true |
   if (strict === "warn") {
     console.warn(message);
   } else {
-    throw new PdfMakeError("UNKNOWN_PROPERTIES", message, { properties });
+    throw new PdfError("UNKNOWN_PROPERTIES", message, { properties });
   }
 }

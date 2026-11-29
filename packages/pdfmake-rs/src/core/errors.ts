@@ -1,5 +1,5 @@
-/** Machine-readable reason of a `PdfMakeError`. */
-export type PdfMakeErrorCode =
+/** Machine-readable reason of a `PdfError`. */
+export type PdfErrorCode =
   // Reported by the engine
   | "FONT_NOT_FOUND"
   | "FILE_NOT_FOUND"
@@ -15,8 +15,6 @@ export type PdfMakeErrorCode =
   | "URL_ACCESS_DENIED"
   | "LOCAL_ACCESS_DENIED"
   | "DOWNLOAD_FAILED"
-  | "SYNC_DOWNLOAD"
-  | "WASM_NOT_LOADED"
   | "DISPOSED"
   | "UNKNOWN_PROPERTIES";
 
@@ -37,18 +35,18 @@ export interface UnknownProperty {
  * Error thrown or rejected by pdfmake-rs. Messages match the previous plain errors; `code`
  * says what failed, `cause` holds the underlying error (e.g. what a document callback threw).
  */
-export class PdfMakeError extends Error {
-  readonly code: PdfMakeErrorCode;
+export class PdfError extends Error {
+  readonly code: PdfErrorCode;
   /** For `UNKNOWN_PROPERTIES`: every reported property. */
   readonly properties?: readonly UnknownProperty[];
 
   constructor(
-    code: PdfMakeErrorCode,
+    code: PdfErrorCode,
     message: string,
     options?: { cause?: unknown; properties?: readonly UnknownProperty[] },
   ) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
-    this.name = "PdfMakeError";
+    this.name = "PdfError";
     this.code = code;
     if (options?.properties) {
       this.properties = options.properties;
@@ -57,13 +55,13 @@ export class PdfMakeError extends Error {
 }
 
 /** Wraps an error from the WebAssembly module (a JS `Error` with a `code`) or anything else. */
-export function fromWasmError(error: unknown): PdfMakeError {
-  if (error instanceof PdfMakeError) {
+export function fromWasmError(error: unknown): PdfError {
+  if (error instanceof PdfError) {
     return error;
   }
   const code = (error as { code?: unknown } | null)?.code;
   const message = error instanceof Error ? error.message : String(error);
-  return new PdfMakeError(typeof code === "string" ? (code as PdfMakeErrorCode) : "RENDER_ERROR", message, {
+  return new PdfError(typeof code === "string" ? (code as PdfErrorCode) : "RENDER_ERROR", message, {
     cause: error,
   });
 }

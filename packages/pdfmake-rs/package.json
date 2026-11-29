@@ -21,13 +21,31 @@
         "default": "./dist/index.js"
       }
     },
+    "./compat": {
+      "node": {
+        "types": "./dist/compat-node.d.ts",
+        "default": "./dist/compat-node.js"
+      },
+      "default": {
+        "types": "./dist/compat.d.ts",
+        "default": "./dist/compat.js"
+      }
+    },
     "./browser": {
       "types": "./dist/index.d.ts",
       "default": "./dist/index.js"
     },
+    "./browser/compat": {
+      "types": "./dist/compat.d.ts",
+      "default": "./dist/compat.js"
+    },
     "./node": {
       "types": "./dist/node.d.ts",
       "default": "./dist/node.js"
+    },
+    "./node/compat": {
+      "types": "./dist/compat-node.d.ts",
+      "default": "./dist/compat-node.js"
     },
     "./fonts/roboto": {
       "node": {

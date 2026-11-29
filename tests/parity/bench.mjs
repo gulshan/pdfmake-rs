@@ -86,16 +86,16 @@ const cold = {};
 // ---------------------------------------------------------------- pdfmake-rs WASM (TS facade)
 {
   const t0 = performance.now();
-  const pdfMake = (await import("pdfmake-rs")).default;
-  await pdfMake.initWasm();
+  const { default: engine, initWasm } = await import("pdfmake-rs");
+  await initWasm();
   const tInit = performance.now();
   const vfs = {};
   for (const file of [...Object.values(fontMap), ...Object.values(liberationMap)])
     vfs[file] = new Uint8Array(fs.readFileSync(path.join(fontsDir, file)));
-  pdfMake.addVirtualFileSystem(vfs);
-  pdfMake.addFonts({ Roboto: fontMap, Liberation: liberationMap, ...standardFonts });
+  engine.addVirtualFileSystem(vfs);
+  engine.addFonts({ Roboto: fontMap, Liberation: liberationMap, ...standardFonts });
   cold.wasm = { load: tInit - t0, fonts: performance.now() - tInit };
-  const render = (doc) => pdfMake.createPdf(doc).getBuffer();
+  const render = (doc) => engine.render(doc);
   for (const name of names) {
     results[name].wasm = await timeDoc(render, docs[name]);
     process.stdout.write(`wasm    ${name}: ${results[name].wasm.median.toFixed(1)} ms\n`);

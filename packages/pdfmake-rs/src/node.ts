@@ -1,99 +1,71 @@
-// Node.js entry: `import pdfMake from "pdfmake-rs"` (the "node" export condition).
-import { readFileSync } from "node:fs";
+// Node.js entry: `import engine from "pdfmake-rs"` (the "node" export condition).
 import { readFile, writeFile } from "node:fs/promises";
 import { Readable } from "node:stream";
 import type { WasmSource } from "./types/index.js";
-import type { OutputDocumentNode, PdfMakeNode } from "./types/node.js";
-import { configApi, generate, generateSync } from "./core/api.js";
+import type { PdfDocumentNode, PdfEngineNode } from "./types/node.js";
+import { configApi, generate } from "./core/api.js";
 import { createEngine, validateArguments } from "./core/engine.js";
+import type { Rendered } from "./core/engine.js";
 import { loadLocalFiles, setLocalAccessPolicy, warnOnce } from "./core/local.js";
-import { once, syncDocument, toBlob, toDataUrl } from "./core/output.js";
-import { loadWasm, loadWasmSync } from "./core/wasm.js";
+import { toBlob, toDataUrl } from "./core/output.js";
+import { isWasmLoaded, loadWasm } from "./core/wasm.js";
 
 export type * from "./types/index.js";
-export { PdfMakeError } from "./core/errors.js";
+export { PdfError } from "./core/errors.js";
 export type * from "./types/node.js";
 export { defineContent, defineDocument, defineStyles, defineTableLayout } from "./core/define.js";
 
 /** The `.wasm` file shipped next to this module. */
 export const wasmUrl = new URL("./wasm/pdfmake_wasm_bg.wasm", import.meta.url);
 
-const asBuffer = (bytes: Uint8Array) => Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-const base64 = (buffer: Buffer) => buffer.toString("base64");
+/**
+ * Loads the WebAssembly module now instead of on the first `createPdf`, from `source` instead
+ * of the shipped file. Shared by every engine; `source` is ignored once loading has started.
+ */
+export const initWasm = (source?: WasmSource): Promise<void> => loadWasm(source ?? readFile(wasmUrl));
 
-/** The sync API loads the shipped `.wasm` file on first use (about 0.1 s), unless loaded. */
-const loadShippedWasmSync = () => loadWasmSync(readFileSync(wasmUrl));
+/** Loads the shipped module unless it is loaded (without reading the file again). */
+const loadShippedWasm = () => (isWasmLoaded() ? Promise.resolve() : initWasm());
 
-/** Creates an independent pdfmake instance with its own fonts, files and settings. */
-export function createPdfMake(): PdfMakeNode {
+function pdfDocument({ bytes, pageCount }: Rendered): PdfDocumentNode {
+  const buffer = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const base64 = () => buffer.toString("base64");
+  return {
+    pageCount,
+    getBuffer: () => buffer,
+    getBase64: base64,
+    getDataUrl: () => toDataUrl(base64()),
+    getBlob: () => toBlob(buffer),
+    getStream: () => Readable.from([buffer]),
+    write: (filename) => writeFile(filename, buffer),
+  };
+}
+
+/** Creates an independent engine with its own fonts, files and settings. */
+export function createPdfEngine(): PdfEngineNode {
   const engine = createEngine();
   engine.warn = warnOnce();
-  let source: WasmSource | undefined;
-  const load = () => loadWasm(source ?? readFile(wasmUrl));
-  const initWasm = (wasmSource?: WasmSource) => {
-    source ??= wasmSource;
-    return load();
-  };
-  const createPdf: PdfMakeNode["createPdf"] = (docDefinition, options): OutputDocumentNode => {
+  const createPdf: PdfEngineNode["createPdf"] = async (docDefinition, options) => {
     validateArguments(docDefinition, options);
-    const pdf = once(
-      (print) => generate(engine, docDefinition, options, print, load, loadLocalFiles),
-      options?.openActionAsPrint ?? false,
-    );
-    const buffer = async () => asBuffer((await pdf.main()).bytes);
-    return {
-      getBuffer: buffer,
-      getBase64: async () => base64(await buffer()),
-      getDataUrl: async () => toDataUrl(base64(await buffer())),
-      getBlob: async () => toBlob(await buffer()),
-      getStream: async () => Readable.from([await buffer()]),
-      write: async (filename) => writeFile(filename, await buffer()),
-      getPageCount: async () => (await pdf.main()).pageCount,
-    };
+    const print = options?.openActionAsPrint ?? false;
+    return pdfDocument(await generate(engine, docDefinition, options, print, loadShippedWasm, loadLocalFiles));
   };
-  const createPdfSync: PdfMakeNode["createPdfSync"] = (docDefinition, options) => {
-    validateArguments(docDefinition, options);
-    return syncDocument(
-      () =>
-        generateSync(
-          engine,
-          docDefinition,
-          options,
-          options?.openActionAsPrint ?? false,
-          loadShippedWasmSync,
-          loadLocalFiles,
-        ),
-      asBuffer,
-      base64,
-    );
-  };
-  const render: PdfMakeNode["render"] = (docDefinition, options) => createPdf(docDefinition, options).getBuffer();
-  const renderSync: PdfMakeNode["renderSync"] = (docDefinition, options) =>
-    createPdfSync(docDefinition, options).getBuffer();
-  return Object.assign(configApi(engine, initWasm), {
+  const render: PdfEngineNode["render"] = async (docDefinition, options) =>
+    (await createPdf(docDefinition, options)).getBuffer();
+  return Object.assign(configApi(engine), {
     createPdf,
-    createPdfSync,
     render,
-    renderSync,
-    setLocalAccessPolicy: (policy: Parameters<PdfMakeNode["setLocalAccessPolicy"]>[0]) =>
+    setLocalAccessPolicy: (policy: Parameters<PdfEngineNode["setLocalAccessPolicy"]>[0]) =>
       setLocalAccessPolicy(engine, policy),
   });
 }
 
-const pdfMake: PdfMakeNode = createPdfMake();
-export default pdfMake;
+const defaultEngine: PdfEngineNode = createPdfEngine();
+export default defaultEngine;
 
-/** `createPdf` of the default instance. */
-export const createPdf: PdfMakeNode["createPdf"] = (docDefinition, options) =>
-  pdfMake.createPdf(docDefinition, options);
+/** `createPdf` of the default engine. */
+export const createPdf: PdfEngineNode["createPdf"] = (docDefinition, options) =>
+  defaultEngine.createPdf(docDefinition, options);
 
-/** `createPdfSync` of the default instance. */
-export const createPdfSync: PdfMakeNode["createPdfSync"] = (docDefinition, options) =>
-  pdfMake.createPdfSync(docDefinition, options);
-
-/** `render` of the default instance. */
-export const render: PdfMakeNode["render"] = (docDefinition, options) => pdfMake.render(docDefinition, options);
-
-/** `renderSync` of the default instance. */
-export const renderSync: PdfMakeNode["renderSync"] = (docDefinition, options) =>
-  pdfMake.renderSync(docDefinition, options);
+/** `render` of the default engine. */
+export const render: PdfEngineNode["render"] = (docDefinition, options) => defaultEngine.render(docDefinition, options);

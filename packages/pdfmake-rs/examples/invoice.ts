@@ -1,7 +1,7 @@
 // An invoice written as a pdfmake document definition, the TypeScript counterpart of
 // crates/pdfmake-core/examples/invoice.rs: `node examples/invoice.ts [out.pdf]` (Node.js 23.6+,
 // after `pnpm build:wasm && pnpm build`). Type-check with `tsc -p examples`.
-import pdfMake from "pdfmake-rs";
+import engine, { createPdf } from "pdfmake-rs";
 import roboto from "pdfmake-rs/fonts/roboto";
 import type { Content, TableCell, TDocumentDefinitions } from "pdfmake-rs";
 
@@ -105,7 +105,7 @@ function invoice(items: Item[]): TDocumentDefinitions {
   };
 }
 
-pdfMake.addFontContainer(roboto);
+engine.addFontContainer(roboto);
 
 const items: Item[] = Array.from({ length: 40 }, (_, i) => ({
   sku: `SKU-${100 + i}`,
@@ -114,6 +114,6 @@ const items: Item[] = Array.from({ length: 40 }, (_, i) => ({
   unitPrice: 19.5 * (i + 1),
 }));
 const out = process.argv[2] ?? "invoice.pdf";
-const pdf = pdfMake.createPdf(invoice(items));
+const pdf = await createPdf(invoice(items));
 await pdf.write(out);
-console.log(`${out}: ${await pdf.getPageCount()} pages, ${(await pdf.getBuffer()).length} bytes`);
+console.log(`${out}: ${pdf.pageCount} pages, ${pdf.getBuffer().length} bytes`);

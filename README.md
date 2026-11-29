@@ -46,11 +46,12 @@ Requires Rust 1.88+, the `wasm32-unknown-unknown` target, `wasm-bindgen-cli` (ma
 
 ```sh
 pnpm install
-pnpm build:wasm   # Rust -> WebAssembly
-pnpm build        # TypeScript package
-pnpm test         # package tests
-cargo test        # Rust tests
-pnpm parity       # compare with pdfmake
+pnpm build:wasm    # Rust -> WebAssembly
+pnpm build         # TypeScript package
+pnpm test          # package tests
+cargo test         # Rust tests
+pnpm parity        # compare with pdfmake
+pnpm check:package # after build: publint and attw check the published files and exports
 ```
 
 ## License

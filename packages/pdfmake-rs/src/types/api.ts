@@ -34,9 +34,6 @@ export interface CreatePdfOptions {
   strict?: boolean | "warn";
 }
 
-/** @deprecated Use `CreatePdfOptions`. */
-export type PdfCreateOptions = CreatePdfOptions;
-
 /** Decides whether a URL may be downloaded. pdfmake-rs also accepts async policies. */
 export type UrlAccessPolicy = (url: string) => boolean | Promise<boolean>;
 

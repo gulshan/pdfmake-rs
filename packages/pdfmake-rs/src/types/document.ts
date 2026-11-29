@@ -662,3 +662,6 @@ export interface TDocumentDefinitions {
    */
   unbreakableOverflow?: "allowBreak" | "error";
 }
+
+/** `TDocumentDefinitions` (the name used by pdfmake's types). */
+export type DocumentDefinition = TDocumentDefinitions;

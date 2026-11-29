@@ -10,7 +10,7 @@ const wasmPath = path.join(here, "..", "src", "wasm", "pdfmake_wasm_bg.wasm");
 const built = fs.existsSync(wasmPath) && fs.existsSync(path.join(here, "..", "src", "wasm", "pdfmake_wasm.js"));
 
 describe.skipIf(!built)("browser createPdfSync", async () => {
-  const { default: pdfMake, renderSync } = await import("../src/index.js");
+  const { default: pdfMake, createPdfSync, defineDocument, renderSync } = await import("../src/index.js");
 
   it("needs initWasm() first, then renders synchronously", async () => {
     const doc = pdfMake.createPdfSync({ content: ["Hello"] });
@@ -21,6 +21,7 @@ describe.skipIf(!built)("browser createPdfSync", async () => {
     expect(Buffer.from(bytes).toString("latin1").startsWith("%PDF-")).toBe(true);
     expect(pdfMake.createPdfSync({ content: ["Hello"] }).getDataUrl()).toMatch(/^data:application\/pdf;base64,JVBERi0/);
     expect(renderSync({ content: ["Hello"] })).toEqual(bytes);
+    expect(createPdfSync(defineDocument({ content: ["Hello"] })).getBuffer()).toEqual(bytes);
     // The async API on the same instance gives the same document.
     expect(await pdfMake.createPdf({ content: ["Hello"] }).getBuffer()).toEqual(bytes);
   });

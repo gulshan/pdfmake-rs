@@ -101,8 +101,8 @@ tenant.addFontContainer(fonts);
 const pdf = await tenant.render(docDefinition); // = createPdf(docDefinition).getBuffer()
 ```
 
-`render(doc, options)` and `renderSync(doc, options)` are also exported for the default
-instance. `createPdf` documents have `getPageCount()`, `createPdfSync` documents a
+`createPdf`, `createPdfSync`, `render` and `renderSync` are also named exports for the
+default instance. `createPdf` documents have `getPageCount()`, `createPdfSync` documents a
 `pageCount` property.
 
 Pass `{ signal }` (an `AbortSignal`) in the options to cancel a document: its results reject with
@@ -142,7 +142,7 @@ several shapes (such as a `header` object) are not checked.
 ## Differences from pdfmake
 
 - Extra API: `initWasm`, `createPdfSync`, `createPdfMake`, `dispose`, `render`/`renderSync`,
-  `getPageCount()`/`pageCount`, the `signal` option, font sources as bytes
+  the `define*` helpers, `getPageCount()`/`pageCount`, the `signal` option, font sources as bytes
   (`{ Roboto: { normal: uint8Array } }`), async URL access policies, the
   `unbreakableOverflow` document setting, and `table.columnAlignments` (the alignment of
   each column's cells, e.g. `[null, "right", "right"]`; a cell's own alignment or style wins).
@@ -179,5 +179,24 @@ several shapes (such as a `header` object) are not checked.
 - `fontFeatures` also accepts `{ liga: false }` and `"-liga"` to turn default features off.
 - A pattern fill with a pattern the document does not define is painted with its color.
 
+## Types
+
 Types are included and do not depend on `@types/pdfmake`; documents typed with
-`@types/pdfmake` are accepted.
+`@types/pdfmake` are accepted. `DocumentDefinition` is another name for
+`TDocumentDefinitions`.
+
+In JavaScript, `defineDocument`, `defineContent`, `defineTableLayout` and `defineStyles`
+give editors the types (like Vite's `defineConfig`): they return their argument unchanged, and
+properties are completed and checked, callbacks included.
+
+```js
+import { createPdf, defineDocument, defineTableLayout } from "pdfmake-rs";
+
+const zebra = defineTableLayout({ fillColor: (row) => (row % 2 ? "#eee" : null) });
+
+const doc = defineDocument({
+  header: (page, count) => `${page} / ${count}`, // page and count are numbers
+  content: [{ table: { body: [["a"], ["b"]] }, layout: zebra }],
+});
+await createPdf(doc).write("doc.pdf");
+```

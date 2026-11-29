@@ -10,6 +10,7 @@ import { isWasmLoaded, loadWasm } from "./core/wasm.js";
 export type * from "./types/index.js";
 export { PdfMakeError } from "./core/errors.js";
 export { downloadPdf, openPdf } from "./core/browser.js";
+export { defineContent, defineDocument, defineStyles, defineTableLayout } from "./core/define.js";
 
 /** The sync API cannot fetch the `.wasm` file: `initWasm()` must have finished. */
 function requireWasm(): void {
@@ -73,6 +74,14 @@ export function createPdfMake(): PdfMakeBrowser {
 
 const pdfMake: PdfMakeBrowser = createPdfMake();
 export default pdfMake;
+
+/** `createPdf` of the default instance. */
+export const createPdf: PdfMakeBrowser["createPdf"] = (docDefinition, options) =>
+  pdfMake.createPdf(docDefinition, options);
+
+/** `createPdfSync` of the default instance. */
+export const createPdfSync: PdfMakeBrowser["createPdfSync"] = (docDefinition, options) =>
+  pdfMake.createPdfSync(docDefinition, options);
 
 /** `render` of the default instance. */
 export const render: PdfMakeBrowser["render"] = (docDefinition, options) => pdfMake.render(docDefinition, options);

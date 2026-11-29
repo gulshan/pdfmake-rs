@@ -13,6 +13,7 @@ import { loadWasm, loadWasmSync } from "./core/wasm.js";
 export type * from "./types/index.js";
 export { PdfMakeError } from "./core/errors.js";
 export type * from "./types/node.js";
+export { defineContent, defineDocument, defineStyles, defineTableLayout } from "./core/define.js";
 
 /** The `.wasm` file shipped next to this module. */
 export const wasmUrl = new URL("./wasm/pdfmake_wasm_bg.wasm", import.meta.url);
@@ -81,6 +82,14 @@ export function createPdfMake(): PdfMakeNode {
 
 const pdfMake: PdfMakeNode = createPdfMake();
 export default pdfMake;
+
+/** `createPdf` of the default instance. */
+export const createPdf: PdfMakeNode["createPdf"] = (docDefinition, options) =>
+  pdfMake.createPdf(docDefinition, options);
+
+/** `createPdfSync` of the default instance. */
+export const createPdfSync: PdfMakeNode["createPdfSync"] = (docDefinition, options) =>
+  pdfMake.createPdfSync(docDefinition, options);
 
 /** `render` of the default instance. */
 export const render: PdfMakeNode["render"] = (docDefinition, options) => pdfMake.render(docDefinition, options);

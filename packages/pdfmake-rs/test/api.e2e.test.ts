@@ -29,6 +29,18 @@ describe.skipIf(!built)("api extras", async () => {
 
     expect(node.createPdfMake().renderSync(twoPages).equals(bytes)).toBe(true);
     expect(node.renderSync(twoPages).equals(bytes)).toBe(true);
+    expect((await node.createPdf(twoPages).getBuffer()).equals(bytes)).toBe(true);
+    expect(node.createPdfSync(twoPages).pageCount).toBe(2);
+  });
+
+  it("returns arguments unchanged from the define* helpers", () => {
+    const layout = { hLineWidth: () => 2 };
+    const styles = { title: { bold: true } };
+    const content = ["a"];
+    expect(node.defineDocument(twoPages)).toBe(twoPages);
+    expect(node.defineContent(content)).toBe(content);
+    expect(node.defineTableLayout(layout)).toBe(layout);
+    expect(node.defineStyles(styles)).toBe(styles);
   });
 
   it("cancels documents with an AbortSignal, keeping downloads other documents share", async () => {

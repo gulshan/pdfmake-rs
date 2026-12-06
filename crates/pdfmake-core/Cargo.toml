@@ -12,13 +12,13 @@ categories = ["text-processing"]
 default = ["std", "svg", "serde"]
 std = []
 # Serialize/Deserialize for the document model (JSON documents, strict mode)
-serde = ["dep:serde", "dep:serde_ignored"]
+serde = ["dep:serde", "dep:serde_path_to_error"]
 # SVG support via svg2pdf/usvg (adds noticeable .wasm size)
 svg = ["dep:svg2pdf"]
 
 [dependencies]
 serde = { workspace = true, optional = true }
-serde_ignored = { workspace = true, optional = true }
+serde_path_to_error = { workspace = true, optional = true }
 thiserror.workspace = true
 pdf-writer.workspace = true
 ttf-parser.workspace = true

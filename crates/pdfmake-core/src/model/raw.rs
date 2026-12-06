@@ -15,7 +15,7 @@ use super::{
 
 /// Every node property, as written in a document.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RawObject {
     #[serde(default)]
     pub(crate) text: Option<Box<ContentNode>>,
@@ -306,8 +306,115 @@ pub(crate) struct RawObject {
     pub(crate) border_color: Option<[Option<ColorSpec>; 4]>,
 }
 
-impl From<RawObject> for ContentObject {
-    fn from(raw: RawObject) -> Self {
+/// Reading a node fails when it has several content keys (`{ text, stack }`) or a property of
+/// another kind of node (`fit` on a `text`).
+impl TryFrom<RawObject> for ContentObject {
+    type Error = String;
+
+    fn try_from(raw: RawObject) -> Result<Self, String> {
+        let kind = raw.kind_key()?;
+        raw.check_properties(kind)?;
+        Ok(raw.into_object())
+    }
+}
+
+impl RawObject {
+    /// The content key of the node (`"text"`, `"stack"`...), `"empty"` without one. Text may
+    /// come with a `pageReference` or `textReference` (its placeholder).
+    fn kind_key(&self) -> Result<&'static str, String> {
+        let keys = [
+            ("section", self.section.is_some()),
+            ("columns", self.columns.is_some()),
+            ("stack", self.stack.is_some()),
+            ("ul", self.ul.is_some()),
+            ("ol", self.ol.is_some()),
+            ("table", self.table.is_some()),
+            ("text", self.text.is_some()),
+            ("toc", self.toc.is_some()),
+            ("image", self.image.is_some()),
+            ("svg", self.svg.is_some()),
+            ("canvas", self.canvas.is_some()),
+            ("qr", self.qr.is_some()),
+            ("attachment", self.attachment.is_some()),
+            ("textReference", self.text_reference.is_some()),
+            ("pageReference", self.page_reference.is_some()),
+        ];
+        let found: Vec<&'static str> = keys.iter().filter(|(_, on)| *on).map(|(k, _)| *k).collect();
+        match found[..] {
+            [] => Ok("empty"),
+            [key] => Ok(key),
+            ["text", "textReference"] => Ok("textReference"),
+            ["text", "pageReference"] => Ok("pageReference"),
+            _ => Err(format!(
+                "a node has one content property, found {}",
+                found
+                    .iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )),
+        }
+    }
+
+    /// Rejects properties that only apply to other kinds of node.
+    fn check_properties(&self, kind: &str) -> Result<(), String> {
+        const IMAGE: &[&str] = &["image", "svg"];
+        let specific: [(&str, bool, &[&str]); 25] = [
+            ("pageSize", self.page_size.is_some(), &["section"]),
+            ("pageMargins", self.page_margins.is_some(), &["section"]),
+            ("header", self.header.is_some(), &["section"]),
+            ("footer", self.footer.is_some(), &["section"]),
+            ("watermark", self.watermark.is_some(), &["section"]),
+            (
+                "snakingColumns",
+                self.snaking_columns.is_some(),
+                &["columns"],
+            ),
+            ("type", self.list_type.is_some(), &["ul", "ol"]),
+            ("start", self.start.is_some(), &["ol"]),
+            ("reversed", self.reversed.is_some(), &["ol"]),
+            ("separator", self.separator.is_some(), &["ol"]),
+            ("layout", self.layout.is_some(), &["table"]),
+            ("tableAlignment", self.table_alignment.is_some(), &["table"]),
+            ("fit", self.fit.is_some(), &["image", "svg", "qr"]),
+            ("cover", self.cover.is_some(), IMAGE),
+            ("maxWidth", self.max_width.is_some(), IMAGE),
+            ("maxHeight", self.max_height.is_some(), IMAGE),
+            ("minWidth", self.min_width.is_some(), IMAGE),
+            ("minHeight", self.min_height.is_some(), IMAGE),
+            ("linkToFile", self.link_to_file.is_some(), IMAGE),
+            ("foreground", self.foreground.is_some(), &["qr"]),
+            ("padding", self.padding.is_some(), &["qr"]),
+            ("version", self.version.is_some(), &["qr"]),
+            ("eccLevel", self.ecc_level.is_some(), &["qr"]),
+            ("mode", self.mode.is_some(), &["qr"]),
+            ("mask", self.mask.is_some(), &["qr"]),
+        ];
+        let icon = [("icon", self.icon.is_some(), &["attachment"][..])];
+        match specific
+            .iter()
+            .chain(&icon)
+            .find(|(_, on, kinds)| *on && !kinds.contains(&kind))
+        {
+            Some((key, _, kinds)) => Err(format!(
+                "`{key}` applies to {} nodes, not to a {} node",
+                kinds
+                    .iter()
+                    .map(|k| format!("`{k}`"))
+                    .collect::<Vec<_>>()
+                    .join(" / "),
+                if kind == "empty" {
+                    "content-less".to_string()
+                } else {
+                    format!("`{kind}`")
+                },
+            )),
+            None => Ok(()),
+        }
+    }
+
+    fn into_object(self) -> ContentObject {
+        let raw = self;
         let RawObject {
             text,
             stack,

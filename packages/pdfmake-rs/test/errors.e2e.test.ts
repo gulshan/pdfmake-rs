@@ -1,4 +1,4 @@
-// End-to-end: PdfError codes and the `strict` option. Requires `pnpm build:wasm`.
+// End-to-end: PdfError codes and invalid documents. Requires `pnpm build:wasm`.
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -84,32 +84,38 @@ describe.skipIf(!built)("errors", async () => {
     expect((await caught(() => pdfMake.render({ content: ["x"] }))).code).toBe("DISPOSED");
   });
 
-  it("rejects or warns about ignored properties with the strict option", async () => {
-    const doc = {
-      patternz: {},
-      content: [{ table: { body: [[{ text: "x", overlayPatern: ["p", "red"] }]] } }, { text: "a", colour: "red" }],
-    } as never;
-    const error = await caught(() => node.render(doc, { strict: true }));
-    expect(error.code).toBe("UNKNOWN_PROPERTIES");
-    expect(error.properties).toEqual([
-      {
-        path: "content[0].table.body[0][0].overlayPatern",
-        property: "overlayPatern",
-        kind: "unknown",
-      },
-      { path: "content[1].colour", property: "colour", kind: "unknown" },
-      { path: "patternz", property: "patternz", kind: "unknown" },
-    ]);
+  it("rejects invalid documents with the path of the property, before any download", async () => {
+    const download = vi.fn<() => Promise<Uint8Array>>(async () => new Uint8Array());
+    const pdfMake = node.createPdfEngine();
+    pdfMake.setUrlAccessPolicy(() => true);
+    pdfMake.registerUrlProtocol("test", download);
+    const invalid = async (doc: unknown) =>
+      (await caught(() => pdfMake.render(doc as never))) as InstanceType<typeof PdfError>;
 
-    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
-    expect((await node.render(doc, { strict: "warn" })).length).toBeGreaterThan(0);
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining("content[1].colour (unknown)"));
-    warn.mockRestore();
-
-    // Documents using supported features only pass, and strict is off by default.
-    await expect(node.render({ content: [{ text: "ok", bold: true }] }, { strict: true })).resolves.toBeInstanceOf(
-      Buffer,
+    const typo = await invalid({
+      content: [{ image: "test://a.png" }, { table: { body: [[{ text: "x", overlayPatern: ["p", "red"] }]] } }],
+    });
+    expect(typo).toBeInstanceOf(PdfError);
+    expect(typo).toMatchObject({
+      code: "INVALID_DOCUMENT",
+      path: "content[1].table.body[0][0].overlayPatern",
+    });
+    expect(typo.message).toBe(
+      "invalid document definition: content[1].table.body[0][0].overlayPatern: unknown field `overlayPatern`",
     );
-    await expect(node.render(doc)).resolves.toBeInstanceOf(Buffer);
+    expect(download).not.toHaveBeenCalled();
+
+    expect(await invalid({ content: [{ text: "a", stack: [] }] })).toMatchObject({
+      path: "content[0]",
+      message: expect.stringContaining("a node has one content property, found `stack`, `text`"),
+    });
+    expect(await invalid({ content: [{ text: "a", decoration: "wavy" }] })).toMatchObject({
+      path: "content[0].decoration",
+    });
+    expect(await invalid({ patternz: {}, content: [] })).toMatchObject({
+      path: "patternz",
+    });
+
+    await expect(pdfMake.render({ content: [{ text: "ok", bold: true }] })).resolves.toBeInstanceOf(Uint8Array);
   });
 });

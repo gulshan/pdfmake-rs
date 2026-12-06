@@ -80,7 +80,7 @@ export type PageBreak = "before" | "beforeEven" | "beforeOdd" | "after" | "after
 export type Margins = number | [number, number] | [number, number, number, number];
 
 /** Width or height: points, `"auto"`, `"*"` (share of remaining space) or a percentage like `"50%"`. */
-export type Size = number | "auto" | "*" | (string & {});
+export type Size = number | "auto" | "*" | `${number}%`;
 
 export type Alignment = "left" | "right" | "center" | "justify";
 export type Decoration = "underline" | "lineThrough" | "overline";
@@ -155,22 +155,46 @@ export type StyleReference = string | Style | Array<string | Style>;
  */
 export type Content = string | number | Content[] | ContentNode;
 
+/** The content properties: a node has exactly one. */
+type ContentKey =
+  | "text"
+  | "stack"
+  | "columns"
+  | "ul"
+  | "ol"
+  | "table"
+  | "image"
+  | "svg"
+  | "canvas"
+  | "qr"
+  | "toc"
+  | "pageReference"
+  | "textReference"
+  | "attachment"
+  | "section";
+
+/**
+ * `T` with the content properties of the other kinds of node ruled out: `{ text, stack }`,
+ * which the engine rejects, is a type error, and so are properties of other kinds of node.
+ */
+type Only<T, K extends ContentKey> = T & { [P in Exclude<ContentKey, K>]?: never };
+
 export type ContentNode =
-  | ContentText
-  | ContentColumns
-  | ContentStack
-  | ContentUnorderedList
-  | ContentOrderedList
-  | ContentTable
-  | ContentImage
-  | ContentSvg
-  | ContentCanvas
-  | ContentQr
-  | ContentToc
-  | ContentPageReference
-  | ContentTextReference
-  | ContentAttachment
-  | ContentSection;
+  | Only<ContentText, "text">
+  | Only<ContentColumns, "columns">
+  | Only<ContentStack, "stack">
+  | Only<ContentUnorderedList, "ul">
+  | Only<ContentOrderedList, "ol">
+  | Only<ContentTable, "table">
+  | Only<ContentImage, "image">
+  | Only<ContentSvg, "svg">
+  | Only<ContentCanvas, "canvas">
+  | Only<ContentQr, "qr">
+  | Only<ContentToc, "toc">
+  | Only<ContentPageReference, "pageReference">
+  | Only<ContentTextReference, "textReference">
+  | Only<ContentAttachment, "attachment">
+  | Only<ContentSection, "section">;
 
 /** Properties shared by all content nodes. */
 export interface ContentBase extends Style {

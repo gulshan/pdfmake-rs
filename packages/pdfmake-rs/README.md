@@ -101,7 +101,7 @@ and is not interrupted.
 
 The browser builds also export `downloadPdf(bytes, name)` and `openPdf(bytes, win)`.
 
-### Errors and strict mode
+### Errors and invalid documents
 
 Errors from configuring an engine and generating documents are `PdfError`s (exported by every
 entry point) with a `code`, and the underlying error as `cause` where there is one. Failures to
@@ -110,22 +110,22 @@ load the `.wasm` file and a blocked popup in `open()`/`print()` stay plain error
 | Code                                                | When                                                                               |
 | --------------------------------------------------- | ---------------------------------------------------------------------------------- |
 | `FONT_NOT_FOUND`, `FILE_NOT_FOUND`                  | a font family, or a font/image file in the VFS, is missing                         |
-| `INVALID_FONT`, `INVALID_IMAGE`, `INVALID_DOCUMENT` | unreadable font or image data, malformed document                                  |
+| `INVALID_FONT`, `INVALID_IMAGE`, `INVALID_DOCUMENT` | unreadable font or image data, invalid document (see below)                        |
 | `UNBREAKABLE_OVERFLOW`                              | an `unbreakable` block is taller than a page (with `unbreakableOverflow: "error"`) |
 | `RENDER_ERROR`, `ENCRYPTION_ERROR`                  | failures while writing the PDF                                                     |
 | `CALLBACK_ERROR`                                    | a document callback threw (`cause`: what it threw)                                 |
 | `URL_ACCESS_DENIED`, `LOCAL_ACCESS_DENIED`          | an access policy refused a URL or a local file                                     |
 | `DOWNLOAD_FAILED`                                   | a URL could not be downloaded (`cause`: the network or handler error)              |
 | `DISPOSED`, `INVALID_ARGUMENT`                      | API misuse                                                                         |
-| `UNKNOWN_PROPERTIES`                                | the `strict` option found ignored properties                                       |
 
 Cancelling with a `signal` rejects with the signal's reason instead.
 
-`createPdf(doc, { strict: true })` rejects before rendering when the document has properties the
-engine ignores; `error.properties` lists each with its path and whether it is `unsupported` (a
-pdfmake feature not rendered yet; there are none at the moment) or `unknown` (often a typo,
-such as `colour`). `strict: "warn"` logs them and renders anyway. Properties inside values that can take
-several shapes (such as a `header` object) are not checked.
+Documents are checked strictly, before any resource is downloaded: an unknown property (often a
+typo, such as `colour`), a node with several content properties (`{ text, stack }`), a property
+of another kind of node (`fit` on a `text`), an unknown keyword (`decoration: "wavy"`) or a
+malformed value (`margin: [1, 2, 3]`, `width: "star"`) rejects with `INVALID_DOCUMENT`.
+`error.path` says where, e.g. `content[2].stack[0].colour`. The TypeScript types reject the
+same documents, so typed code finds these mistakes at compile time.
 
 ## pdfmake compatibility
 
@@ -146,10 +146,14 @@ pdfMake.createPdf(docDefinition).download("doc.pdf"); // browsers; write(file) i
 
 - The main entry has its own API (async `createPdf` resolving with the rendered PDF, `render`,
   `initWasm`, `createPdfEngine`/`dispose`, the `define*` helpers); pdfmake's is in
-  `pdfmake-rs/compat`. Both accept the `signal` and `strict` options, font sources as bytes
+  `pdfmake-rs/compat`. Both accept the `signal` option, font sources as bytes
   (`{ Roboto: { normal: uint8Array } }`), async URL access policies, the `unbreakableOverflow`
   document setting, and `table.columnAlignments` (the alignment of each column's cells, e.g.
   `[null, "right", "right"]`; a cell's own alignment or style wins).
+- Documents are checked strictly (see [Errors and invalid documents](#errors-and-invalid-documents)):
+  pdfmake ignores unknown properties and keywords and, for a node with several content
+  properties, picks one; pdfmake-rs rejects such documents. Its TypeScript types are stricter
+  than `@types/pdfmake` accordingly.
 - `registerUrlProtocol`, `unregisterUrlProtocol` and `setUrlResourceConcurrency` (default 5)
   follow pdfmake's unreleased API after 0.3.15. Handlers get
   `(url, headers, validateUrlAccessPolicy, signal)` and return `{ buffer, url }` (the final

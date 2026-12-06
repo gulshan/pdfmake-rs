@@ -25,13 +25,6 @@ export interface CreatePdfOptions {
    * not interrupted.
    */
   signal?: AbortSignal;
-  /**
-   * pdfmake-rs extension: report properties the engine ignores, before rendering. `true`
-   * rejects with a `PdfError` (code `UNKNOWN_PROPERTIES`, details in `properties`);
-   * `"warn"` logs them and renders. Each is `unsupported` (a pdfmake feature not rendered yet)
-   * or `unknown` (not a pdfmake property, often a typo).
-   */
-  strict?: boolean | "warn";
 }
 
 /** Decides whether a URL may be downloaded. pdfmake-rs also accepts async policies. */

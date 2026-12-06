@@ -13,8 +13,7 @@ import { extractCallbacks } from "./callbackMap.js";
 import { collectResources, inlineFileBytes, type ResourceRefs } from "./resources.js";
 import { createUrlResolver, resolveUrl, type UrlResolver } from "./urlResolver.js";
 import { decodeVirtualFile } from "./vfs.js";
-import { reportUnknownProperties } from "./strict.js";
-import { WasmPdfMake } from "./wasm.js";
+import { WasmPdfMake, parseDocument, type WasmDocument } from "./wasm.js";
 
 /** A file the engine loaded for documents (a download or a local file), with its users. */
 interface LoadedFile {
@@ -173,7 +172,12 @@ export function trackLoaded(
   held: string[],
   load?: (signal: AbortSignal) => Promise<Uint8Array>,
 ): void {
-  const file: LoadedFile = { refs: 1, ready: Promise.resolve(), done: load === undefined, url };
+  const file: LoadedFile = {
+    refs: 1,
+    ready: Promise.resolve(),
+    done: load === undefined,
+    url,
+  };
   if (load) {
     file.controller = new AbortController();
     file.ready = load(file.controller.signal).then(
@@ -282,7 +286,6 @@ export interface Job {
   invokeCallback: (id: number, payload: unknown) => unknown;
   callbackError: () => unknown;
   progressCallback: ProgressCallback | null;
-  strict: boolean | "warn";
   resources: ResourceRefs;
 }
 
@@ -331,7 +334,6 @@ export function prepare(engine: EngineState, docDefinition: TDocumentDefinitions
     invokeCallback,
     callbackError,
     progressCallback: options?.progressCallback ?? engine.progressCallback,
-    strict: options?.strict ?? false,
     resources: collectResources(sanitized, engine.fontFiles),
   };
 }
@@ -363,26 +365,25 @@ function instance(engine: EngineState): WasmPdfMake {
   return engine.instance;
 }
 
-/** `strict` option: reports properties the engine ignores (before any download). */
-export function checkProperties(engine: EngineState, job: Job): void {
-  if (job.strict) {
-    let paths: string[];
-    try {
-      paths = instance(engine).findUnknownProperties(job.doc);
-    } catch (error) {
-      throw fromWasmError(error);
-    }
-    reportUnknownProperties(paths, job.strict);
+/**
+ * Reads the document in the engine (before any download): an invalid document rejects with
+ * `INVALID_DOCUMENT` and the path of the offending property. The caller frees the result.
+ */
+export function parse(job: Job): WasmDocument {
+  try {
+    return parseDocument(job.doc);
+  } catch (error) {
+    throw fromWasmError(error);
   }
 }
 
 /** Renders a prepared document; the WebAssembly module must be loaded. */
-export function render(engine: EngineState, job: Job, openActionAsPrint: boolean): Rendered {
+export function render(engine: EngineState, job: Job, doc: WasmDocument, openActionAsPrint: boolean): Rendered {
   const wasm = instance(engine);
   let output;
   try {
     output = wasm.createPdf(
-      job.doc,
+      doc,
       { openActionAsPrint, tableLayouts: job.tableLayouts },
       job.invokeCallback,
       job.progressCallback,

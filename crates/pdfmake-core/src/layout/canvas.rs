@@ -179,7 +179,6 @@ pub fn position(v: &CanvasVector, dx: f32, dy: f32) -> Option<PositionedVector> 
         }
         // pdfmake does not offset paths: `d` is in page coordinates.
         CanvasKind::Path => svg_path(&mut path, v.d.as_deref().unwrap_or("")),
-        _ => {}
     }
     if path.is_empty() {
         return None;

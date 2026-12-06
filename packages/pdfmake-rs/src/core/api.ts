@@ -101,13 +101,14 @@ export async function generate(
   await loadWasm();
   const job = engines.prepare(engine, docDefinition, options);
   const held: string[] = [];
+  const doc = engines.parse(job);
   try {
-    engines.checkProperties(engine, job);
     loadLocalFiles?.(engine, job.resources, held);
     await engines.downloadUrls(engine, job.resources, held, signal);
     signal?.throwIfAborted();
-    return engines.render(engine, job, openActionAsPrint);
+    return engines.render(engine, job, doc, openActionAsPrint);
   } finally {
+    doc.free();
     engines.releaseLoaded(engine, held);
   }
 }

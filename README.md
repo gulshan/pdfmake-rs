@@ -1,8 +1,9 @@
 # pdfmake-rs
 
-A Rust port of [pdfmake](https://github.com/bpampuch/pdfmake): the same document
-definitions, with the layout engine and PDF writer in Rust. Use it from JavaScript (compiled to
-WebAssembly, for browsers and Node.js) or natively from Rust.
+A Rust port of [pdfmake](https://github.com/bpampuch/pdfmake): the same document definitions
+(checked strictly: unknown properties are errors), with the layout engine and PDF writer in
+Rust. Use it from JavaScript (compiled to WebAssembly, for browsers and Node.js) or natively
+from Rust.
 
 ## Repository layout
 

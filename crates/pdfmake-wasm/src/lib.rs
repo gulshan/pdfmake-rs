@@ -13,6 +13,36 @@ fn js_error(code: &str, message: impl std::fmt::Display) -> JsValue {
     error.into()
 }
 
+/// Reads a JS `DocumentDefinition` (through `serde_json::Value`: serde errors are then cheap
+/// Rust errors instead of JS `Error` objects). An invalid document throws an
+/// `INVALID_DOCUMENT` error with a `path` property (`content[2].colour`).
+fn parse_document(doc_def_js: JsValue) -> Result<DocumentDefinition, JsValue> {
+    let invalid = |message: String, path: &str| {
+        let error = js_error("INVALID_DOCUMENT", message);
+        if !path.is_empty() {
+            let _ =
+                js_sys::Reflect::set(&error, &JsValue::from_str("path"), &JsValue::from_str(path));
+        }
+        error
+    };
+    let json: serde_json::Value = serde_wasm_bindgen::from_value(doc_def_js)
+        .map_err(|e| invalid(format!("invalid document definition: {e}"), ""))?;
+    pdfmake_core::parse_document(json)
+        .map_err(|e| invalid(format!("invalid document definition: {e}"), &e.path))
+}
+
+/// A document definition read by [`parse_document_js`], ready for `createPdf`.
+#[wasm_bindgen]
+pub struct WasmDocument {
+    inner: DocumentDefinition,
+}
+
+/// Reads (and checks) a JS `DocumentDefinition`, before its resources are loaded.
+#[wasm_bindgen(js_name = parseDocument)]
+pub fn parse_document_js(doc_def_js: JsValue) -> Result<WasmDocument, JsValue> {
+    parse_document(doc_def_js).map(|inner| WasmDocument { inner })
+}
+
 /// Generated PDF output exposed to JavaScript.
 #[wasm_bindgen]
 pub struct WasmOutputDocument {
@@ -110,38 +140,15 @@ impl WasmPdfMake {
         self.core.clear_fonts();
     }
 
-    /// Paths of the properties of a JS `DocumentDefinition` that the engine does not know.
-    #[wasm_bindgen(js_name = findUnknownProperties)]
-    pub fn find_unknown_properties(&self, doc_def_js: JsValue) -> Result<Vec<String>, JsValue> {
-        let json: serde_json::Value = serde_wasm_bindgen::from_value(doc_def_js).map_err(|e| {
-            js_error(
-                "INVALID_DOCUMENT",
-                format!("invalid document definition: {e}"),
-            )
-        })?;
-        pdfmake_core::model::unknown_properties(json).map_err(|e| {
-            js_error(
-                "INVALID_DOCUMENT",
-                format!("invalid document definition: {e}"),
-            )
-        })
-    }
-
-    /// Generates a PDF document from a JS `DocumentDefinition`.
+    /// Generates a PDF document from a document read by `parseDocument`.
     #[wasm_bindgen(js_name = createPdf)]
     pub fn create_pdf(
         &self,
-        doc_def_js: JsValue,
+        doc: &WasmDocument,
         options_js: JsValue,
         trampoline: Option<Function>,
         progress_cb: Option<Function>,
     ) -> Result<WasmOutputDocument, JsValue> {
-        let doc_def: DocumentDefinition = bridge::from_js(doc_def_js).map_err(|e| {
-            js_error(
-                "INVALID_DOCUMENT",
-                format!("invalid document definition: {e}"),
-            )
-        })?;
         let options: CreatePdfOptions = if options_js.is_undefined() || options_js.is_null() {
             CreatePdfOptions::default()
         } else {
@@ -151,7 +158,7 @@ impl WasmPdfMake {
         let resolver = JsCallbackResolver::new(trampoline, progress_cb);
         let out = self
             .core
-            .create_pdf(&doc_def, &options, &resolver)
+            .create_pdf(&doc.inner, &options, &resolver)
             .map_err(|e| js_error(e.code(), &e))?;
         Ok(WasmOutputDocument { inner: out })
     }

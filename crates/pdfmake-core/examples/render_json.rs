@@ -14,9 +14,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use pdfmake_core::{
-    CreatePdfOptions, DocumentDefinition, FontFamily, NoopCallbackResolver, PdfMake,
-};
+use pdfmake_core::{CreatePdfOptions, FontFamily, NoopCallbackResolver, PdfMake};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let mut args: Vec<String> = std::env::args().skip(1).collect();
@@ -52,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         let bytes = std::fs::read(doc_path)?;
         // Parsing the JSON is part of the work (the WASM API takes JSON as well).
         let render = || {
-            serde_json::from_slice::<DocumentDefinition>(&bytes)
+            pdfmake_core::parse_document(&mut serde_json::Deserializer::from_slice(&bytes))
                 .map_err(|e| e.to_string())
                 .and_then(|doc| {
                     pm.create_pdf(&doc, &CreatePdfOptions::default(), &NoopCallbackResolver)

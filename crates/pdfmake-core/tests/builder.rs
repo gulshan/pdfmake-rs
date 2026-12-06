@@ -212,40 +212,18 @@ fn font_family_from_bytes() {
 }
 
 #[test]
-fn json_node_kind_follows_pdfmake_precedence() {
+fn json_node_kind_from_content_key() {
     let kind = |json: &str| serde_json::from_str::<ContentObject>(json).unwrap().kind;
-    assert!(matches!(
-        kind(r#"{ "text": "t", "stack": [] }"#),
-        NodeKind::Stack(_)
-    ));
-    assert!(matches!(
-        kind(r#"{ "text": "t", "columns": [] }"#),
-        NodeKind::Columns(_)
-    ));
-    assert!(matches!(kind(r#"{ "text": "t", "ol": [] }"#), NodeKind::List(l) if l.ordered));
-    assert!(matches!(
-        kind(r#"{ "columns": [], "ul": [] }"#),
-        NodeKind::Columns(_)
-    ));
-    assert!(matches!(
-        kind(r#"{ "text": "t", "table": { "body": [] } }"#),
-        NodeKind::Table(_)
-    ));
-    assert!(matches!(
-        kind(r#"{ "text": "t", "qr": "q" }"#),
-        NodeKind::Text(_)
-    ));
-    assert!(matches!(
-        kind(r#"{ "svg": "<svg/>", "qr": "q" }"#),
-        NodeKind::Image(_)
-    ));
+    assert!(matches!(kind(r#"{ "stack": [] }"#), NodeKind::Stack(_)));
+    assert!(matches!(kind(r#"{ "ol": [] }"#), NodeKind::List(l) if l.ordered));
+    assert!(matches!(kind(r#"{ "svg": "<svg/>" }"#), NodeKind::Image(_)));
     assert!(matches!(
         kind(r#"{ "text": "t", "pageReference": "a" }"#),
         NodeKind::PageReference(_)
     ));
     assert!(matches!(
-        kind(r#"{ "toc": {}, "pageReference": "a" }"#),
-        NodeKind::Toc(_)
+        kind(r#"{ "text": "t", "textReference": "a" }"#),
+        NodeKind::TextReference(_)
     ));
     assert!(matches!(kind(r#"{ "margin": 5 }"#), NodeKind::Empty));
 }
@@ -271,25 +249,24 @@ fn json_node_round_trips() {
 #[test]
 fn json_keywords_parse_into_typed_values() {
     let obj: ContentObject = serde_json::from_str(
-        r#"{ "ul": ["x"], "color": "nope", "decoration": "wavy", "width": "35%", "type": "lower-alpha" }"#,
+        r#"{ "ul": ["x"], "color": "nope", "decoration": "overline", "width": "35%", "type": "lower-alpha" }"#,
     )
     .unwrap();
+    // Colors are plain strings in the TypeScript types: unknown names are kept (and ignored).
     assert_eq!(obj.props.inline.color, Some(ColorSpec::Raw("nope".into())));
-    assert_eq!(obj.props.inline.decoration, Some(Decoration::Other));
+    assert_eq!(obj.props.inline.decoration, Some(Decoration::Overline));
     assert_eq!(obj.props.width, Some(Dimension::Percent(35.0)));
     let NodeKind::List(list) = &obj.kind else {
         panic!("expected a list, got {:?}", obj.kind);
     };
     assert_eq!(list.list_type, Some(ListType::LowerAlpha));
 
-    let widths: Vec<Dimension> =
-        serde_json::from_str(r#"[10, "auto", "*", "star", " 12.5 %"]"#).unwrap();
+    let widths: Vec<Dimension> = serde_json::from_str(r#"[10, "auto", "*", "12.5%"]"#).unwrap();
     assert_eq!(
         widths,
         [
             Dimension::Fixed(10.0),
             Dimension::Auto,
-            Dimension::Fill,
             Dimension::Fill,
             Dimension::Percent(12.5)
         ]
@@ -297,6 +274,67 @@ fn json_keywords_parse_into_typed_values() {
     assert_eq!(ColorSpec::from("#abc").color(), Some(Color::hex(0xaabbcc)));
     assert_eq!(ColorSpec::from("Red").color(), Some(Color::rgb(255, 0, 0)));
     assert_eq!(Color::hex(0x0a0b0c).to_hex(), "#0a0b0c");
+}
+
+/// Documents are checked strictly: whatever the TypeScript types reject is an error.
+#[test]
+fn json_rejects_invalid_documents() {
+    let err = |json: &str| match serde_json::from_str::<DocumentDefinition>(json) {
+        Ok(_) => panic!("accepted {json}"),
+        Err(e) => e.to_string(),
+    };
+    let cases = [
+        (
+            r#"{ "content": [], "pageSze": "A4" }"#,
+            "unknown field `pageSze`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "fontSze": 3 } }"#,
+            "unknown field `fontSze`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "stack": [] } }"#,
+            "found `stack`, `text`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "fit": [1, 2] } }"#,
+            "`fit` applies to",
+        ),
+        (
+            r#"{ "content": { "text": "a", "decoration": "wavy" } }"#,
+            "unknown variant `wavy`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "width": "star" } }"#,
+            "invalid value: string \"star\"",
+        ),
+        (
+            r#"{ "content": { "text": "a", "margin": [1, 2, 3] } }"#,
+            "invalid length 3",
+        ),
+        (
+            r#"{ "content": [], "styles": { "h": { "bolt": true } } }"#,
+            "unknown field `bolt`",
+        ),
+        (
+            r#"{ "content": [], "footer": { "text": "a", "fontSze": 3 } }"#,
+            "unknown field `fontSze`",
+        ),
+        (
+            r#"{ "content": { "canvas": [{ "type": "star" }] } }"#,
+            "unknown variant `star`",
+        ),
+    ];
+    for (json, expected) in cases {
+        let message = err(json);
+        assert!(message.contains(expected), "{json}: {message}");
+    }
+    // Text with a reference (its placeholder) is one node.
+    serde_json::from_str::<ContentObject>(r#"{ "text": "00", "pageReference": "x" }"#).unwrap();
+    // Callbacks from the TypeScript bridge.
+    let doc: DocumentDefinition =
+        serde_json::from_str(r#"{ "content": [], "footer": { "__cbId": 1 } }"#).unwrap();
+    assert!(matches!(doc.footer, Some(DynamicContent::Callback(_))));
 }
 
 #[test]

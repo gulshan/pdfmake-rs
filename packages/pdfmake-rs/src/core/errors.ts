@@ -15,21 +15,7 @@ export type PdfErrorCode =
   | "URL_ACCESS_DENIED"
   | "LOCAL_ACCESS_DENIED"
   | "DOWNLOAD_FAILED"
-  | "DISPOSED"
-  | "UNKNOWN_PROPERTIES";
-
-/** A property reported by the `strict` option. */
-export interface UnknownProperty {
-  /** JavaScript-style path, e.g. `content[2].stack[0].qr`. */
-  path: string;
-  /** The property name (last part of `path`). */
-  property: string;
-  /**
-   * `unsupported`: a pdfmake property the engine does not render yet (none at the moment);
-   * `unknown`: not a pdfmake property.
-   */
-  kind: "unsupported" | "unknown";
-}
+  | "DISPOSED";
 
 /**
  * Error thrown or rejected by pdfmake-rs. Messages match the previous plain errors; `code`
@@ -37,19 +23,18 @@ export interface UnknownProperty {
  */
 export class PdfError extends Error {
   readonly code: PdfErrorCode;
-  /** For `UNKNOWN_PROPERTIES`: every reported property. */
-  readonly properties?: readonly UnknownProperty[];
+  /**
+   * For `INVALID_DOCUMENT`: JavaScript-style path of the offending property, e.g.
+   * `content[2].stack[0].fontSze` (absent when the document itself is invalid).
+   */
+  readonly path?: string;
 
-  constructor(
-    code: PdfErrorCode,
-    message: string,
-    options?: { cause?: unknown; properties?: readonly UnknownProperty[] },
-  ) {
+  constructor(code: PdfErrorCode, message: string, options?: { cause?: unknown; path?: string }) {
     super(message, options?.cause === undefined ? undefined : { cause: options.cause });
     this.name = "PdfError";
     this.code = code;
-    if (options?.properties) {
-      this.properties = options.properties;
+    if (options?.path !== undefined) {
+      this.path = options.path;
     }
   }
 }
@@ -59,9 +44,10 @@ export function fromWasmError(error: unknown): PdfError {
   if (error instanceof PdfError) {
     return error;
   }
-  const code = (error as { code?: unknown } | null)?.code;
+  const { code, path } = (error ?? {}) as { code?: unknown; path?: unknown };
   const message = error instanceof Error ? error.message : String(error);
   return new PdfError(typeof code === "string" ? (code as PdfErrorCode) : "RENDER_ERROR", message, {
     cause: error,
+    ...(typeof path === "string" ? { path } : {}),
   });
 }

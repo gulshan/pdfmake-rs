@@ -25,6 +25,8 @@ pub use callbacks::{
 };
 pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontSource, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
+#[cfg(feature = "serde")]
+pub use model::{parse_document, DocumentError};
 pub use model::{
     Alignment, AttachmentNode, AttachmentRef, CallbackId, CallbackRef, CanvasKind, CellProps,
     Color, ColorSpec, ColumnsNode, ContentInput, ContentNode, ContentObject, Decoration,

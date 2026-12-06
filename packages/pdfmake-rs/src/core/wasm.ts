@@ -1,9 +1,9 @@
 // The wasm-bindgen module is one per JS realm: every entry point and every `createPdfEngine()`
 // instance shares it, so loading happens at most once.
-import init, { WasmPdfMake } from "../wasm/pdfmake_wasm.js";
+import init, { WasmPdfMake, WasmDocument, parseDocument } from "../wasm/pdfmake_wasm.js";
 import type { WasmSource } from "../types/index.js";
 
-export { WasmPdfMake };
+export { WasmPdfMake, WasmDocument, parseDocument };
 
 let loaded = false;
 let loading: Promise<void> | null = null;

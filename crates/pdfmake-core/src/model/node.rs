@@ -17,7 +17,7 @@ use super::{
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
-    serde(from = "super::RawObject", into = "super::RawObject")
+    serde(try_from = "super::RawObject", into = "super::RawObject")
 )]
 pub struct ContentObject {
     pub kind: NodeKind,

@@ -16,6 +16,8 @@ pub use node::{
 };
 #[cfg(feature = "serde")]
 pub(crate) use raw::RawObject;
+#[cfg(feature = "serde")]
+mod shape;
 
 /// Distinguishes an absent property (`None`) from an explicit `null` (`Some(None)`).
 #[cfg(feature = "serde")]
@@ -63,32 +65,31 @@ pub type TableColorFn = dyn Fn(usize, &TableNodeInfo, Option<usize>) -> Option<C
 /// Table line style closure (`hLineStyle` / `vLineStyle`): `(index, table)`.
 pub type TableLineStyleFn = dyn Fn(usize, &TableNodeInfo) -> Option<LineStyle> + Send + Sync;
 
-/// Declares a pdfmake keyword enum: (de)serialized as its string, with `Other` standing for
-/// any value pdfmake does not know (pdfmake ignores those, but they still replace an
-/// inherited value).
+/// Declares a pdfmake keyword enum, (de)serialized as its string. Other strings are
+/// rejected.
 macro_rules! keyword_enum {
     ($(#[$meta:meta])* $name:ident { $($(#[$vmeta:meta])* $variant:ident = $s:literal,)* }) => {
         $(#[$meta])*
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
         pub enum $name {
             $($(#[$vmeta])* $variant,)*
-            /// A value pdfmake does not know (drawn like the default).
-            Other,
         }
 
         impl $name {
-            /// The pdfmake keyword (empty for `Other`).
+            /// The keywords, in declaration order.
+            pub const KEYWORDS: &'static [&'static str] = &[$($s),*];
+
+            /// The pdfmake keyword.
             pub fn as_str(self) -> &'static str {
                 match self {
                     $(Self::$variant => $s,)*
-                    Self::Other => "",
                 }
             }
 
-            pub fn from_keyword(s: &str) -> Self {
+            pub fn from_keyword(s: &str) -> Option<Self> {
                 match s {
-                    $($s => Self::$variant,)*
-                    _ => Self::Other,
+                    $($s => Some(Self::$variant),)*
+                    _ => None,
                 }
             }
         }
@@ -104,7 +105,8 @@ macro_rules! keyword_enum {
         impl<'de> Deserialize<'de> for $name {
             fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
                 let s = std::borrow::Cow::<str>::deserialize(d)?;
-                Ok(Self::from_keyword(&s))
+                Self::from_keyword(&s)
+                    .ok_or_else(|| serde::de::Error::unknown_variant(&s, Self::KEYWORDS))
             }
         }
     };
@@ -120,7 +122,7 @@ keyword_enum! {
 }
 
 keyword_enum! {
-    /// `decorationStyle` (`Other` draws as `solid`).
+    /// `decorationStyle`.
     DecorationStyle {
         Solid = "solid",
         Double = "double",
@@ -174,14 +176,15 @@ keyword_enum! {
     }
 }
 
+/// `Rect`: only for `..Default::default()` in Rust; documents always give a `type`.
 impl Default for CanvasKind {
     fn default() -> Self {
-        Self::Other
+        Self::Rect
     }
 }
 
 keyword_enum! {
-    /// Canvas `lineJoin` (`Other` draws as `miter`).
+    /// Canvas `lineJoin`.
     LineJoin {
         Miter = "miter",
         Round = "round",
@@ -190,7 +193,7 @@ keyword_enum! {
 }
 
 keyword_enum! {
-    /// Canvas `lineCap` (`Other` draws as `butt`).
+    /// Canvas `lineCap`.
     LineCap {
         Butt = "butt",
         Round = "round",
@@ -334,7 +337,7 @@ pub enum InheritKeyword {
 
 /// A section property that is either `"inherit"` or a concrete value.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum Inheritable<T> {
     Inherit(InheritKeyword),
@@ -358,6 +361,7 @@ pub struct CallbackId(pub u32);
 /// Callback placeholder object serialized by the TypeScript `callbackMap` bridge.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct CallbackRef {
     #[cfg_attr(feature = "serde", serde(rename = "__cbId"))]
     pub cb_id: u32,
@@ -379,6 +383,7 @@ pub enum UnbreakableOverflowPolicy {
 /// pageMargins, header, footer, background }` content nodes.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct DocumentDefinition {
     #[cfg_attr(feature = "serde", serde(default))]
@@ -496,6 +501,7 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for NamedList<T> {
 /// An embedded file: `{ src, name, description, hidden, relationship, type }`.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct FileSpec {
     /// A data URL, a VFS name, a URL (loaded into the VFS beforehand) or `{ url, headers }`.
@@ -519,7 +525,7 @@ pub struct FileSpec {
 
 /// An attachment by name (from `attachments`) or given directly.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum AttachmentRef {
     Name(String),
@@ -528,7 +534,7 @@ pub enum AttachmentRef {
 
 /// `watermark`: the text, or the text with its options.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum WatermarkSpec {
     Text(String),
@@ -560,6 +566,7 @@ impl WatermarkSpec {
 /// angle of the page diagonal and the biggest font size that fits the page.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Watermark {
     #[cfg_attr(feature = "serde", serde(default))]
@@ -627,7 +634,7 @@ impl ContentInput {
 
 /// Either static content, a callback reference (JSON) or a Rust closure.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum DynamicContent {
     Callback(CallbackRef),
@@ -645,7 +652,7 @@ impl DynamicContent {
 
 /// `pageBreakBefore`: a callback reference (JSON) or a Rust closure.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum PageBreakBefore {
     Callback(CallbackRef),
@@ -788,7 +795,7 @@ impl<'de> Deserialize<'de> for ContentNode {
 
 /// Ordered list separator.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum ListSeparator {
     Suffix(String),
@@ -797,7 +804,7 @@ pub enum ListSeparator {
 
 /// Entry of the document-level `images` dictionary.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum ImageSource {
     Url(String),
@@ -819,6 +826,7 @@ impl ImageSource {
 /// Image `cover` box: the image is scaled to fill it and clipped.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct ImageCover {
     #[cfg_attr(feature = "serde", serde(default))]
@@ -850,6 +858,7 @@ impl DynamicContent {
 /// fill that uses it, repeated every `xStep` / `yStep` points.
 #[derive(Debug, Clone, PartialEq, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct PatternDefinition {
     /// `[left, bottom, right, top]` of one cell, in pattern space.
@@ -865,7 +874,7 @@ pub struct PatternDefinition {
 
 /// `fit`: `[width, height]` for images and SVGs, a size for QR codes.
 #[derive(Debug, Clone, Copy, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum Fit {
     Box([f32; 2]),
@@ -875,6 +884,7 @@ pub enum Fit {
 /// Table definition (`table` property on `ContentObject`).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct TableDefinition {
     #[cfg_attr(feature = "serde", serde(default))]
@@ -897,7 +907,7 @@ pub struct TableDefinition {
 
 /// Table column widths: one spec per column, or a single spec applied to every column.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TableWidths {
     PerColumn(Vec<Dimension>),
@@ -906,7 +916,7 @@ pub enum TableWidths {
 
 /// Table row height specification.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TableHeights {
     Uniform(f32),
@@ -919,7 +929,7 @@ pub enum TableHeights {
 
 /// Table layout reference: either a named preset/registered layout or an inline custom layout.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TableLayoutSpec {
     Name(String),
@@ -928,7 +938,7 @@ pub enum TableLayoutSpec {
 
 /// Value in an inline table layout: static value or JS callback reference.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum LayoutNumber {
     Static(f32),
@@ -938,7 +948,7 @@ pub enum LayoutNumber {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum LayoutColor {
     Callback(CallbackRef),
@@ -950,6 +960,7 @@ pub enum LayoutColor {
 /// Inline/custom table layout definition (can contain static values or `{ __cbId }` callbacks).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct InlineTableLayout {
     #[cfg_attr(feature = "serde", serde(default))]
@@ -983,6 +994,7 @@ pub struct InlineTableLayout {
 /// A table line style: `{ dash: { length, space } }`, or `null` for a solid line.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct LineStyle {
     #[cfg_attr(feature = "serde", serde(default))]
     pub dash: Option<CanvasDash>,
@@ -1003,7 +1015,7 @@ impl LineStyle {
 
 /// `hLineStyle` / `vLineStyle` of a table layout.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum LayoutLineStyle {
     Callback(CallbackRef),
@@ -1027,14 +1039,12 @@ pub enum Dimension {
 }
 
 impl Dimension {
-    pub fn from_keyword(k: &str) -> Self {
-        let k = k.trim();
-        if k == "auto" {
-            Self::Auto
-        } else if let Some(p) = k.strip_suffix('%') {
-            Self::Percent(p.trim().parse().unwrap_or(0.0))
-        } else {
-            Self::Fill
+    /// `"auto"`, `"*"` or a percentage (`"35%"`).
+    pub fn from_keyword(k: &str) -> Option<Self> {
+        match k {
+            "auto" => Some(Self::Auto),
+            "*" => Some(Self::Fill),
+            _ => k.strip_suffix('%')?.parse().ok().map(Self::Percent),
         }
     }
 }
@@ -1076,7 +1086,8 @@ impl<'de> Deserialize<'de> for Dimension {
                 Ok(Dimension::Fixed(v as f32))
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Dimension, E> {
-                Ok(Dimension::from_keyword(v))
+                Dimension::from_keyword(v)
+                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Str(v), &self))
             }
         }
         d.deserialize_any(V)
@@ -1085,7 +1096,7 @@ impl<'de> Deserialize<'de> for Dimension {
 
 /// Reference to one or more named styles.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum StyleRef {
     Single(String),
@@ -1098,6 +1109,7 @@ pub enum StyleRef {
 /// `absolutePosition` / `relativePosition` coordinates, in points.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct Position {
     #[cfg_attr(feature = "serde", serde(default))]
     pub x: Option<f32>,
@@ -1108,6 +1120,7 @@ pub struct Position {
 /// `toc`: a table of contents (a title and a borderless table of entries and page numbers).
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Toc {
     /// Matches `tocItem` ids (default: `tocItem: true` items).
@@ -1138,7 +1151,7 @@ pub struct Toc {
 
 /// `tocItem`: `true` (the default table of contents), a table of contents id, or several.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum TocItem {
     Flag(bool),
@@ -1170,6 +1183,7 @@ pub const DEFAULT_TOC_ID: &str = "_default_";
 /// Reusable style definition.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct Style {
     /// Named styles this style is based on (its own properties win, then later names).
@@ -1355,6 +1369,7 @@ pub enum PageOrientation {
 /// Page size in PDF points (1/72 inch).
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct PageSize {
     pub width: f32,
     pub height: f32,
@@ -1418,7 +1433,7 @@ impl PageSize {
 
 /// Input specification for `pageSize`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum PageSizeSpec {
     Name(String),
@@ -1441,6 +1456,7 @@ impl PageSizeSpec {
 /// Resolved 4-sided margins in PDF points.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct PageMargins {
     pub left: f32,
     pub top: f32,
@@ -1461,7 +1477,7 @@ impl Default for PageMargins {
 
 /// Input specification for `pageMargins` or `margin`.
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum PageMarginsSpec {
     Uniform(f32),
@@ -1517,7 +1533,7 @@ impl PageMarginsSpec {
 
 /// OpenType features of a font (`fontFeatures`).
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum FontFeatures {
     /// Features to turn on: `["smcp", "onum"]` (`"-liga"` turns one off).
@@ -1542,7 +1558,7 @@ impl FontFeatures {
 
 /// `extends` of a named style: the names of the styles it is based on.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum StyleNames {
     One(String),
@@ -1560,7 +1576,7 @@ impl StyleNames {
 
 /// A custom `info` value.
 #[derive(Debug, Clone, PartialEq)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum InfoValue {
     Bool(bool),
@@ -1603,6 +1619,7 @@ pub struct DocumentInfo {
 /// PDF encryption permissions.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct PdfPermissions {
     #[cfg_attr(feature = "serde", serde(default))]
@@ -1625,9 +1642,10 @@ pub struct PdfPermissions {
 /// canvas's top-left corner, except `path`, which pdfmake draws in page coordinates.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 #[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
 pub struct CanvasVector {
-    /// `rect`, `ellipse`, `line`, `polyline` or `path`.
+    /// `rect`, `ellipse`, `line`, `polyline` or `path` (required).
     #[cfg_attr(feature = "serde", serde(rename = "type"))]
     pub kind: CanvasKind,
     // rect / ellipse
@@ -1687,6 +1705,7 @@ pub struct CanvasVector {
 
 #[derive(Debug, Clone, Copy, Default)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct CanvasPoint {
     #[cfg_attr(feature = "serde", serde(default))]
     pub x: f32,
@@ -1697,6 +1716,7 @@ pub struct CanvasPoint {
 /// `dash: { length, space, phase }` (`space` defaults to `length`).
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", serde(deny_unknown_fields))]
 pub struct CanvasDash {
     #[cfg_attr(feature = "serde", serde(default))]
     pub length: f32,
@@ -1709,7 +1729,7 @@ pub struct CanvasDash {
 /// Canvas fill: a color, or a pattern fill `[patternName, color]` (`Color`; `Pattern` holds
 /// other arrays, painted with their second item).
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum CanvasColor {
     Color(ColorSpec),
@@ -1756,7 +1776,7 @@ impl From<&str> for CanvasColor {
 }
 
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "serde", derive(Serialize))]
 #[cfg_attr(feature = "serde", serde(untagged))]
 pub enum CornerRadius {
     All(f32),
@@ -1993,38 +2013,49 @@ impl Color {
     }
 }
 
-/// Deserializes a document definition and returns the paths of the properties the model does
-/// not know (`content[2].fontFeatures`, `styles.header.fontSze`), in the order the deserializer visits
-/// them (key order for `serde_json` values). Properties inside
-/// values that can take several shapes (such as `header` objects) are not reported.
+/// A document definition that could not be read: where (`content[2].stack[1].colour`) and
+/// why.
 #[cfg(feature = "serde")]
-pub fn unknown_properties<'de, D: serde::Deserializer<'de>>(
-    deserializer: D,
-) -> Result<Vec<String>, D::Error> {
-    let mut found = Vec::new();
-    serde_ignored::deserialize::<_, _, DocumentDefinition>(deserializer, |path| {
-        found.push(property_path(&path));
-    })?;
-    Ok(found)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DocumentError {
+    /// JavaScript-style path of the offending property (empty for the document itself).
+    pub path: String,
+    pub message: String,
 }
 
-/// JavaScript-style path: `a.b[2].c`.
 #[cfg(feature = "serde")]
-fn property_path(path: &serde_ignored::Path<'_>) -> String {
-    use serde_ignored::Path;
-    match path {
-        Path::Root => String::new(),
-        Path::Seq { parent, index } => format!("{}[{index}]", property_path(parent)),
-        Path::Map { parent, key } => {
-            let parent = property_path(parent);
-            if parent.is_empty() {
-                key.clone()
-            } else {
-                format!("{parent}.{key}")
+impl std::fmt::Display for DocumentError {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        if self.path.is_empty() {
+            f.write_str(&self.message)
+        } else {
+            write!(f, "{}: {}", self.path, self.message)
+        }
+    }
+}
+
+#[cfg(feature = "serde")]
+impl std::error::Error for DocumentError {}
+
+/// Reads a document definition. Documents are checked strictly: unknown properties, a node
+/// with several content properties, properties of another kind of node and unknown keywords
+/// are errors, reported with the path of the property.
+#[cfg(feature = "serde")]
+pub fn parse_document<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<DocumentDefinition, DocumentError> {
+    serde_path_to_error::deserialize(deserializer).map_err(|e| {
+        let path = e.path().to_string();
+        let mut message = e.into_inner().to_string();
+        // serde lists every known field: about a hundred for a node.
+        if message.starts_with("unknown field") {
+            if let Some(i) = message.find(", expected") {
+                message.truncate(i);
             }
         }
-        Path::Some { parent }
-        | Path::NewtypeStruct { parent }
-        | Path::NewtypeVariant { parent } => property_path(parent),
-    }
+        DocumentError {
+            path: if path == "." { String::new() } else { path },
+            message,
+        }
+    })
 }

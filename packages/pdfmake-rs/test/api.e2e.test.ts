@@ -119,8 +119,7 @@ describe.skipIf(!built)("api extras", async () => {
       ["a", { text: "1", alignment: "right" }],
       ["b", { text: "22", alignment: "center" }],
     ]);
-    // A known property: strict mode accepts it.
-    const bytes = await node.render(withColumns as never, { strict: true });
+    const bytes = await node.render(withColumns as never);
     expect(bytes.equals(await node.render(perCell as never))).toBe(true);
     expect(bytes.equals(await node.render(table(undefined, withColumns.content[0].table.body) as never))).toBe(false);
   });
@@ -151,7 +150,6 @@ describe.skipIf(!built)("api extras", async () => {
           return undefined;
         },
       }) as never,
-      { strict: true },
     );
     expect(calls.filter((c) => c[0] === "h").map((c) => c[1])).toEqual([0, 1, 2]);
     expect(calls.filter((c) => c[0] === "h").every((c) => c[2] === 2)).toBe(true);
@@ -171,8 +169,7 @@ describe.skipIf(!built)("api extras", async () => {
         { tableAlignment: "center", table: { body: [[{ text: "c", verticalAlignment: "middle" }]] } },
       ],
     };
-    // Supported properties: strict mode accepts them.
-    const bytes = await node.render(doc as never, { strict: true });
+    const bytes = await node.render(doc as never);
     const { watermark: _, ...unmarked } = doc;
     expect(bytes.equals(await node.render(unmarked as never))).toBe(false);
   });
@@ -186,17 +183,15 @@ describe.skipIf(!built)("api extras", async () => {
       ],
       styles: { h: { fontSize: 18 } },
     });
-    // Supported properties (including mixed style arrays): strict mode accepts them.
-    expect((await node.render(doc("one") as never, { strict: true })).length).toBeGreaterThan(0);
+    expect((await node.render(doc("one") as never)).length).toBeGreaterThan(0);
     await expect(node.render(doc("missing") as never)).rejects.toThrow(/Page reference id not found: missing/);
   });
 
   it("renders QR codes", async () => {
     const doc = (qr: object) => ({ content: [{ qr: "https://example.com", ...qr }] });
-    const plain = await node.render(doc({}) as never, { strict: true });
+    const plain = await node.render(doc({}) as never);
     const styled = await node.render(
       doc({ fit: 120, eccLevel: "H", foreground: "#1a237e", background: "#e8eaf6", padding: 2 }) as never,
-      { strict: true },
     );
     expect(styled.equals(plain)).toBe(false);
     await expect(node.render(doc({ mode: "numeric" }) as never)).rejects.toThrow(/QR code: invalid data format/);
@@ -205,17 +200,14 @@ describe.skipIf(!built)("api extras", async () => {
   it("writes info dates and document settings", async () => {
     const pdfMake = node.createPdfEngine();
     const out = Buffer.from(
-      await pdfMake.render(
-        {
-          version: "1.4",
-          language: "de-DE",
-          tagged: true,
-          info: { title: "T", creationDate: new Date(Date.UTC(2026, 0, 2, 3, 4, 5)) },
-          compress: false,
-          content: [{ text: "x", fontFeatures: ["smcp"] }],
-        },
-        { strict: true },
-      ),
+      await pdfMake.render({
+        version: "1.4",
+        language: "de-DE",
+        tagged: true,
+        info: { title: "T", creationDate: new Date(Date.UTC(2026, 0, 2, 3, 4, 5)) },
+        compress: false,
+        content: [{ text: "x", fontFeatures: ["smcp"] }],
+      }),
     ).toString("latin1");
     expect(out.startsWith("%PDF-1.4")).toBe(true);
     expect(out).toContain("/CreationDate (D:20260102030405Z)");
@@ -239,8 +231,7 @@ describe.skipIf(!built)("api extras", async () => {
       attachments: { report: { src: "data:text/csv;base64,YSxiCjEsMgo=", name: "report.csv" } },
       content: [{ attachment: "report", icon: "Paperclip" }, "text"],
     };
-    // Supported properties: strict mode accepts them.
-    const out = text(await pdfMake.render(doc as never, { strict: true }));
+    const out = text(await pdfMake.render(doc as never));
     expect(out.match(/\/Type \/Filespec/g)?.length).toBe(5);
     expect(out).toContain("/EmbeddedFiles");
     expect(out).toContain("/Subtype /FileAttachment");

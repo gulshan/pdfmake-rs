@@ -3,24 +3,14 @@
 import type * as Theirs from "pdfmake/interfaces";
 import type * as Ours from "../../src/types/index.js";
 
-declare const doc: Theirs.TDocumentDefinitions;
-declare const content: Theirs.Content;
-declare const layout: Theirs.CustomTableLayout;
 declare const fonts: Theirs.TFontDictionary;
 declare const vfs: Theirs.TVirtualFileSystem;
 declare const container: Theirs.TFontContainer;
-declare const style: Theirs.Style;
 
-// Anything typed for pdfmake is accepted by pdfmake-rs.
-export const checks: [
-  Ours.TDocumentDefinitions,
-  Ours.Content,
-  Ours.CustomTableLayout,
-  Ours.TFontDictionary,
-  Ours.TVirtualFileSystem,
-  Ours.TFontContainer,
-  Ours.Style,
-] = [doc, content, layout, fonts, vfs, container, style];
+// Font and file settings typed for pdfmake are accepted. Documents are not, in general: the
+// pdfmake-rs types are stricter, like the engine (one content property per node, widths like
+// `"50%"`).
+export const checks: [Ours.TFontDictionary, Ours.TVirtualFileSystem, Ours.TFontContainer] = [fonts, vfs, container];
 
 // Typical documents type-check without annotations on nested nodes.
 export const sample: Ours.TDocumentDefinitions = {

@@ -344,7 +344,6 @@ fn decoration_groups(items: &[PageItem]) -> HashMap<usize, DecorationLine> {
                 Decoration::Underline => descent * 0.45,
                 Decoration::Overline => -ascent * 0.85,
                 Decoration::LineThrough => -ascent * 0.25,
-                _ => return,
             };
         let thickness = g
             .first

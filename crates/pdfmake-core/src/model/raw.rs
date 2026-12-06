@@ -639,6 +639,9 @@ impl RawObject {
             decoration_color,
             decoration_thickness,
             font_features,
+            fill_color,
+            fill_opacity,
+            marker_color,
         };
         ContentObject {
             kind,
@@ -664,13 +667,10 @@ impl RawObject {
                 outline_parent_id,
                 item_list_type,
                 counter,
-                marker_color,
                 cell: CellProps {
                     vertical_alignment,
                     col_span,
                     row_span,
-                    fill_color,
-                    fill_opacity,
                     overlay_pattern,
                     overlay_opacity,
                     border,
@@ -706,7 +706,6 @@ impl From<ContentObject> for RawObject {
             outline_parent_id,
             item_list_type,
             counter,
-            marker_color,
             cell,
         } = props;
         let Style {
@@ -742,13 +741,14 @@ impl From<ContentObject> for RawObject {
             decoration_color,
             decoration_thickness,
             font_features,
+            fill_color,
+            fill_opacity,
+            marker_color,
         } = inline;
         let CellProps {
             vertical_alignment,
             col_span,
             row_span,
-            fill_color,
-            fill_opacity,
             overlay_pattern,
             overlay_opacity,
             border,

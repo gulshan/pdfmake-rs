@@ -1011,8 +1011,15 @@ impl<'a> LayoutEngine<'a> {
         }
 
         // Fill
-        let fill = match a.obj.and_then(|o| o.props.cell.fill_color.as_ref()) {
-            Some(s) => Fill::from_spec(s),
+        // pdfmake reads an object cell's fill through the style stack (the cell, its styles,
+        // the table, enclosing nodes, `defaultStyle`); other cells use the layout's.
+        let cell_style = a.obj.map(|o| {
+            let mut s = ctx.style.clone();
+            s.apply_object(o, self.named_styles);
+            s
+        });
+        let fill = match cell_style.as_ref().and_then(|s| s.fill_color.clone()) {
+            Some(f) => Some(f),
             None => ctx.styler.fill_color(a.row, &ctx.node, a.col)?,
         };
         // pdfmake's fill (and overlay) rectangle: from the middle of the cell's left and top
@@ -1057,7 +1064,7 @@ impl<'a> LayoutEngine<'a> {
             })
             .collect();
         if let Some(Fill { color, pattern }) = fill {
-            let opacity = match a.obj.and_then(|o| o.props.cell.fill_opacity) {
+            let opacity = match cell_style.as_ref().and_then(|s| s.fill_opacity) {
                 Some(o) => o,
                 None => ctx.styler.fill_opacity(a.row, &ctx.node, a.col)?,
             }

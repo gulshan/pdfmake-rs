@@ -1256,6 +1256,18 @@ pub struct Style {
     /// OpenType features: `["smcp", "onum"]`, or `{ "liga": false }` to turn one off.
     #[cfg_attr(feature = "serde", serde(default))]
     pub font_features: Option<FontFeatures>,
+    /// Table cell fill (a color or a pattern fill). Like pdfmake, read through the style stack:
+    /// set on a table, an enclosing node, a style or `defaultStyle`, it fills the object
+    /// cells inside (string cells use the table layout's fill).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fill_color: Option<ColorSpec>,
+    /// Opacity of the table cell fill (read like `fill_color`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub fill_opacity: Option<f32>,
+    /// List marker color (read for each item through the style stack; default: the list's
+    /// `color`).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub marker_color: Option<ColorSpec>,
 }
 
 /// Link targets of a node or style (any of them may be set; each makes its own annotation).

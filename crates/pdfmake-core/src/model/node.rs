@@ -261,9 +261,6 @@ pub struct NodeProps {
     pub item_list_type: Option<ListType>,
     /// Ordered list item: explicit counter value.
     pub counter: Option<i32>,
-    /// List or list item: marker color.
-    pub marker_color: Option<ColorSpec>,
-
     pub cell: CellProps,
 }
 
@@ -274,8 +271,6 @@ pub struct CellProps {
     pub vertical_alignment: Option<VerticalAlignment>,
     pub col_span: Option<usize>,
     pub row_span: Option<usize>,
-    pub fill_color: Option<ColorSpec>,
-    pub fill_opacity: Option<f32>,
     /// A pattern fill `[name, color]` painted over the cell and its content.
     pub overlay_pattern: Option<ColorSpec>,
     pub overlay_opacity: Option<f32>,

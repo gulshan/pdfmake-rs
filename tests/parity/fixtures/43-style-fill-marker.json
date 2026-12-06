@@ -1,0 +1,27 @@
+{
+  "content": [
+    {
+      "style": "zebra",
+      "table": {
+        "body": [
+          [{ "text": "named style fill" }, "string cell: layout fill"],
+          [{ "text": "own fill", "fillColor": "#ccffcc" }, { "text": "style on cell", "style": "hot" }]
+        ]
+      },
+      "layout": { "fillColor": "#eeeeee" }
+    },
+    {
+      "stack": [{ "table": { "body": [[{ "text": "inherited from stack" }, "string"]] } }],
+      "fillColor": "#ffeecc"
+    },
+    { "ul": ["list marker style", { "text": "item marker", "markerColor": "red" }, { "text": "item style", "style": "hot" }], "style": "markers" },
+    { "ol": ["list color", "fallback"], "color": "#3366cc" },
+    { "ol": ["default style marker", "two"] }
+  ],
+  "styles": {
+    "zebra": { "fillColor": "#ccccff", "fillOpacity": 0.5 },
+    "hot": { "fillColor": "#ffcccc", "markerColor": "#cc6600" },
+    "markers": { "markerColor": "green" }
+  },
+  "defaultStyle": { "markerColor": "#888888" }
+}

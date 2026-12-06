@@ -1,9 +1,6 @@
 //! `ul` and `ol` nodes and their markers.
 
-use crate::model::{
-    ColorSpec, ContentNode, ContentObject, DecorationStyle, ListNode, ListSeparator, ListType,
-    NodeKind,
-};
+use crate::model::{ContentNode, DecorationStyle, ListNode, ListSeparator, ListType, NodeKind};
 use crate::PdfMakeError;
 
 use super::engine::LayoutEngine;
@@ -91,15 +88,14 @@ impl<'a> LayoutEngine<'a> {
 
     pub(super) fn layout_list(
         &mut self,
-        obj: &'a ContentObject,
         list: &'a ListNode,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
         let (gap, markers) = self.list_markers(list, style)?;
+        // pdfmake: the item's `markerColor` read through the style stack, else the list's
+        // `color`.
         let mut marker_style = style.clone();
-        if let Some(c) = obj.props.marker_color.as_ref().and_then(ColorSpec::color) {
-            marker_style.color = c;
-        }
+        marker_style.color = style.marker_color.unwrap_or(style.color);
 
         let saved = (self.area_left, self.area_width, self.col_dx, self.col_dw);
         let list_left = self.area_left;
@@ -111,7 +107,9 @@ impl<'a> LayoutEngine<'a> {
             if let Some(kind) = marker {
                 let mut ms = marker_style.clone();
                 if let ContentNode::Object(o) = item {
-                    if let Some(c) = o.props.marker_color.as_ref().and_then(ColorSpec::color) {
+                    let mut item_style = style.clone();
+                    item_style.apply_object(o, self.named_styles);
+                    if let Some(c) = item_style.marker_color {
                         ms.color = c;
                     }
                 }

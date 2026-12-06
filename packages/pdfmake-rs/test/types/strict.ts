@@ -7,6 +7,8 @@ export const valid: Content[] = [
   { image: "logo", fit: [100, 100] },
   { qr: "x", fit: 80 },
   { table: { widths: ["*", "25%"], body: [["a", {}]] }, layout: "noBorders" },
+  { text: "a", color: "darkslategray", background: "#fe0", decorationColor: "#00ff7f" },
+  { ul: ["a"], style: { markerColor: "teal", fillColor: ["stripes", "#ccc"] } },
 ];
 
 export const invalid: Content[] = [
@@ -26,6 +28,12 @@ export const invalid: Content[] = [
   { columns: [{ text: "a", width: "star" }] },
   // @ts-expect-error margins have 1, 2 or 4 values
   { text: "a", margin: [1, 2, 3] },
+  // @ts-expect-error unknown color name
+  { text: "a", color: "grren" },
+  // @ts-expect-error color names are lowercase
+  { text: "a", color: "Red" },
+  // @ts-expect-error hex colors start with #
+  { text: "a", color: "ff0000" },
 ];
 
 // @ts-expect-error unknown document property

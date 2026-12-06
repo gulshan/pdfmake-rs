@@ -46,6 +46,12 @@ pub struct ResolvedStyle {
     /// Destination whose page number this text shows (a prepared `pageReference`; not
     /// inherited).
     pub page_ref: Option<Rc<str>>,
+    /// Inherited table cell fill and its opacity (pdfmake reads `fillColor` /
+    /// `fillOpacity` through the style stack for object cells).
+    pub fill_color: Option<Fill>,
+    pub fill_opacity: Option<f32>,
+    /// Inherited list marker color (`None`: the list's `color`).
+    pub marker_color: Option<Color>,
 }
 
 /// Style properties beyond the basic ones.
@@ -124,6 +130,15 @@ impl ResolvedStyle {
         }
         if let Some(ref bg) = style.background {
             self.background = Fill::from_spec(bg);
+        }
+        if let Some(ref fill) = style.fill_color {
+            self.fill_color = Fill::from_spec(fill);
+        }
+        if let Some(o) = style.fill_opacity {
+            self.fill_opacity = Some(o);
+        }
+        if let Some(c) = style.marker_color.as_ref().and_then(ColorSpec::color) {
+            self.marker_color = Some(c);
         }
         if let Some(alignment) = style.alignment {
             self.alignment = alignment;
@@ -268,6 +283,9 @@ pub(super) fn base_style(doc: &DocumentDefinition, fonts: &FontRegistry) -> Reso
         font_features: Rc::from(""),
         column_gap: 0.0,
         page_ref: None,
+        fill_color: None,
+        fill_opacity: None,
+        marker_color: None,
     };
     if let Some(ref ds) = doc.default_style {
         base.apply_style(ds);

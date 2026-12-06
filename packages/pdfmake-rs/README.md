@@ -125,7 +125,9 @@ typo, such as `colour`), a node with several content properties (`{ text, stack 
 of another kind of node (`fit` on a `text`), an unknown keyword (`decoration: "wavy"`) or a
 malformed value (`margin: [1, 2, 3]`, `width: "star"`) rejects with `INVALID_DOCUMENT`.
 `error.path` says where, e.g. `content[2].stack[0].colour`. The TypeScript types reject the
-same documents, so typed code finds these mistakes at compile time.
+same documents, so typed code finds these mistakes at compile time. The `Color` type is stricter still: a lowercase CSS
+color name or a `#` string, so `"grren"` is a type error (the engine ignores an unknown color,
+like pdfmake).
 
 ## pdfmake compatibility
 

@@ -186,7 +186,7 @@ impl<'a> LayoutEngine<'a> {
                     self.layout_columns(&cols.columns, gap, &style)?;
                 }
             }
-            NodeKind::List(ref list) => self.layout_list(obj, list, &style)?,
+            NodeKind::List(ref list) => self.layout_list(list, &style)?,
             NodeKind::Table(ref t) => {
                 self.layout_table(&t.table, t.layout.as_ref(), &style, t.alignment)?;
             }

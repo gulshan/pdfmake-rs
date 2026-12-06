@@ -521,10 +521,10 @@ pub trait Styled: Sized {
         self.with(|o| o.props.cell.row_span = Some(n))
     }
     fn fill_color(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.props.cell.fill_color = Some(color.into()))
+        self.with(|o| o.props.inline.fill_color = Some(color.into()))
     }
     fn fill_opacity(self, opacity: f32) -> Self {
-        self.with(|o| o.props.cell.fill_opacity = Some(opacity))
+        self.with(|o| o.props.inline.fill_opacity = Some(opacity))
     }
     /// Table cell: the document pattern `name` in `color`, painted over the cell.
     fn overlay_pattern(self, name: impl Into<String>, color: impl Into<String>) -> Self {
@@ -637,7 +637,7 @@ impl Node {
         })
     }
     pub fn marker_color(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.props.marker_color = Some(color.into()))
+        self.with(|o| o.props.inline.marker_color = Some(color.into()))
     }
     /// Numbered lists: first number.
     pub fn start(self, start: i32) -> Self {

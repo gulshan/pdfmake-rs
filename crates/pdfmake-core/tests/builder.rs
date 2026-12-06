@@ -238,7 +238,7 @@ fn json_node_round_trips() {
     };
     assert!(list.ordered);
     assert_eq!(list.start, Some(3));
-    assert!(back.props.marker_color.is_some());
+    assert!(back.props.inline.marker_color.is_some());
     assert_eq!(
         back.props.inline.background,
         Some(ColorSpec::pattern_fill("stripes", "blue"))

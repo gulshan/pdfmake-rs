@@ -122,12 +122,12 @@ Cancelling with a `signal` rejects with the signal's reason instead.
 
 Documents are checked strictly, before any resource is downloaded: an unknown property (often a
 typo, such as `colour`), a node with several content properties (`{ text, stack }`), a property
-of another kind of node (`fit` on a `text`), an unknown keyword (`decoration: "wavy"`) or a
-malformed value (`margin: [1, 2, 3]`, `width: "star"`) rejects with `INVALID_DOCUMENT`.
+of another kind of node (`fit` on a `text`), an unknown keyword (`decoration: "wavy"`), an
+unknown color name (`color: "grren"`; colors are lowercase CSS names or `#rgb` / `#rrggbb`) or
+a malformed value (`margin: [1, 2, 3]`, `width: "star"`) rejects with `INVALID_DOCUMENT`.
 `error.path` says where, e.g. `content[2].stack[0].colour`. The TypeScript types reject the
-same documents, so typed code finds these mistakes at compile time. The `Color` type is stricter still: a lowercase CSS
-color name or a `#` string, so `"grren"` is a type error (the engine ignores an unknown color,
-like pdfmake).
+same documents, so typed code finds these mistakes at compile time. A malformed `#` color
+(`"#12"`) passes the types and is ignored, as in pdfmake.
 
 ## pdfmake compatibility
 

@@ -221,6 +221,19 @@ impl ColorSpec {
         Color::parse(s).map_or_else(|| Self::Raw(s.to_owned()), Self::Rgb)
     }
 
+    /// Reads a color written in a document, as the TypeScript `Color` type allows it: a
+    /// `#` string (read like `parse`; one that is not `#rgb` / `#rrggbb` is kept and
+    /// ignored, as in pdfmake) or a CSS color name as pdfkit knows it (lowercase). Any other
+    /// string is an error.
+    pub fn parse_strict(s: &str) -> Result<Self, String> {
+        if s.starts_with('#') {
+            return Ok(Self::parse(s));
+        }
+        named_color(s).map(Self::Rgb).ok_or_else(|| {
+            format!("unknown color `{s}`, expected a CSS color name (lowercase) or #rgb / #rrggbb")
+        })
+    }
+
     /// The color, or `None` when the value is not a color.
     pub fn color(&self) -> Option<Color> {
         match self {
@@ -301,10 +314,7 @@ impl<'de> Deserialize<'de> for ColorSpec {
                 f.write_str("a color string or [pattern name, color]")
             }
             fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<ColorSpec, E> {
-                Ok(ColorSpec::parse(v))
-            }
-            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<ColorSpec, E> {
-                Ok(ColorSpec::from(v))
+                ColorSpec::parse_strict(v).map_err(E::custom)
             }
             fn visit_seq<A: serde::de::SeqAccess<'v>>(
                 self,
@@ -320,6 +330,7 @@ impl<'de> Deserialize<'de> for ColorSpec {
                 if seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
                     return Err(A::Error::invalid_length(3, &self));
                 }
+                ColorSpec::parse_strict(&color).map_err(A::Error::custom)?;
                 Ok(ColorSpec::Pattern { name, color })
             }
         }
@@ -2012,17 +2023,17 @@ impl Color {
             }
             return None;
         }
-        let name = s.to_ascii_lowercase();
-        let i = NAMED_COLORS
-            .binary_search_by(|(n, _)| (*n).cmp(name.as_str()))
-            .ok()?;
-        let [r, g, b] = NAMED_COLORS[i].1;
-        Some(Self {
-            r: r as f32 / 255.0,
-            g: g as f32 / 255.0,
-            b: b as f32 / 255.0,
-        })
+        named_color(&s.to_ascii_lowercase())
     }
+}
+
+/// A CSS color name, exactly as written (lowercase).
+fn named_color(name: &str) -> Option<Color> {
+    let i = NAMED_COLORS
+        .binary_search_by(|(n, _)| (*n).cmp(name))
+        .ok()?;
+    let [r, g, b] = NAMED_COLORS[i].1;
+    Some(Color::rgb(r, g, b))
 }
 
 /// A document definition that could not be read: where (`content[2].stack[1].colour`) and

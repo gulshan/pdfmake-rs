@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use super::node::{background_fill, background_value};
 use super::{
     double_option, Alignment, AttachmentNode, AttachmentRef, CanvasVector, CellProps, ColorSpec,
-    ColumnsNode, ContentNode, ContentObject, Decoration, DecorationStyle, Dimension,
+    ColumnsNode, ContentInput, ContentNode, ContentObject, Decoration, DecorationStyle, Dimension,
     DynamicContent, Fit, FontFeatures, ImageContent, ImageCover, ImageNode, Inheritable, ListNode,
     ListSeparator, ListType, NodeKind, NodeProps, PageBreak, PageMarginsSpec, PageOrientation,
     PageSizeSpec, Position, QrNode, SectionNode, Style, StyleRef, TableDefinition, TableLayoutSpec,
@@ -314,6 +314,9 @@ impl TryFrom<RawObject> for ContentObject {
     fn try_from(raw: RawObject) -> Result<Self, String> {
         let kind = raw.kind_key()?;
         raw.check_properties(kind)?;
+        if kind != "section" {
+            raw.check_background()?;
+        }
         Ok(raw.into_object())
     }
 }
@@ -357,6 +360,26 @@ impl RawObject {
     }
 
     /// Rejects properties that only apply to other kinds of node.
+    /// A text `background` (read as content, like a section's) must be a color.
+    fn check_background(&self) -> Result<(), String> {
+        let Some(Some(DynamicContent::Static(input))) = &self.background else {
+            return Ok(());
+        };
+        let color = match input {
+            ContentInput::Single(node) => match node.as_ref() {
+                ContentNode::Text(s) => s,
+                _ => return Ok(()),
+            },
+            ContentInput::List(items) => match items.as_slice() {
+                [ContentNode::Text(_), ContentNode::Text(color)] => color,
+                _ => return Ok(()),
+            },
+        };
+        ColorSpec::parse_strict(color.as_str())
+            .map(drop)
+            .map_err(|e| format!("background: {e}"))
+    }
+
     fn check_properties(&self, kind: &str) -> Result<(), String> {
         const IMAGE: &[&str] = &["image", "svg"];
         let specific: [(&str, bool, &[&str]); 25] = [

@@ -249,11 +249,11 @@ fn json_node_round_trips() {
 #[test]
 fn json_keywords_parse_into_typed_values() {
     let obj: ContentObject = serde_json::from_str(
-        r#"{ "ul": ["x"], "color": "nope", "decoration": "overline", "width": "35%", "type": "lower-alpha" }"#,
+        r##"{ "ul": ["x"], "color": "#nope", "decoration": "overline", "width": "35%", "type": "lower-alpha" }"##,
     )
     .unwrap();
-    // Colors are plain strings in the TypeScript types: unknown names are kept (and ignored).
-    assert_eq!(obj.props.inline.color, Some(ColorSpec::Raw("nope".into())));
+    // A `#` string that is not a color is kept (and ignored, as in pdfmake).
+    assert_eq!(obj.props.inline.color, Some(ColorSpec::Raw("#nope".into())));
     assert_eq!(obj.props.inline.decoration, Some(Decoration::Overline));
     assert_eq!(obj.props.width, Some(Dimension::Percent(35.0)));
     let NodeKind::List(list) = &obj.kind else {
@@ -324,11 +324,48 @@ fn json_rejects_invalid_documents() {
             r#"{ "content": { "canvas": [{ "type": "star" }] } }"#,
             "unknown variant `star`",
         ),
+        (
+            r#"{ "content": { "text": "a", "color": "grren" } }"#,
+            "unknown color `grren`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "color": "Red" } }"#,
+            "unknown color `Red`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "background": "nope" } }"#,
+            "background: unknown color `nope`",
+        ),
+        (
+            r#"{ "content": { "text": "a", "background": ["dots", "nope"] } }"#,
+            "background: unknown color `nope`",
+        ),
+        (
+            r#"{ "content": { "table": { "body": [["a"]] }, "layout": { "fillColor": "nope" } } }"#,
+            "unknown color `nope`",
+        ),
+        (
+            r#"{ "content": { "canvas": [{ "type": "rect", "x": 0, "y": 0, "w": 1, "h": 1, "color": "nope" }] } }"#,
+            "unknown color `nope`",
+        ),
+        (
+            r#"{ "content": { "canvas": [{ "type": "rect", "x": 0, "y": 0, "w": 1, "h": 1, "linearGradient": ["red", "nope"] }] } }"#,
+            "unknown color `nope`",
+        ),
+        (
+            r#"{ "content": [], "styles": { "h": { "fillColor": ["dots", "nope"] } } }"#,
+            "unknown color `nope`",
+        ),
     ];
     for (json, expected) in cases {
         let message = err(json);
         assert!(message.contains(expected), "{json}: {message}");
     }
+    // Colors as the TypeScript type allows them.
+    serde_json::from_str::<ContentObject>(
+        r##"{ "text": "a", "color": "darkslategray", "background": ["dots", "#fe0"], "decorationColor": "#00ff7f" }"##,
+    )
+    .unwrap();
     // Text with a reference (its placeholder) is one node.
     serde_json::from_str::<ContentObject>(r#"{ "text": "00", "pageReference": "x" }"#).unwrap();
     // Callbacks from the TypeScript bridge.

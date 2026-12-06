@@ -18,6 +18,6 @@
       "margin": [0, 6, 0, 0]
     },
     { "text": "Double at 24 pt", "decoration": "underline", "decorationStyle": "double", "fontSize": 24, "margin": [0, 6, 0, 0] },
-    { "text": "Invalid decoration color falls back to the text color", "decoration": "underline", "decorationColor": "notacolor", "color": "purple" }
+    { "text": "Invalid decoration color falls back to the text color", "decoration": "underline", "decorationColor": "#notacolor", "color": "purple" }
   ]
 }

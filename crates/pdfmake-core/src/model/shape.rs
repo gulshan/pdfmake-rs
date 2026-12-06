@@ -369,7 +369,9 @@ impl Shape for LayoutColor {
     }
 
     fn from_str<E: Error>(v: &str) -> Result<Self, E> {
-        Ok(Self::Static(Some(ColorSpec::parse(v))))
+        ColorSpec::parse_strict(v)
+            .map(|c| Self::Static(Some(c)))
+            .map_err(E::custom)
     }
 
     fn from_seq<'de, A: SeqAccess<'de>>(s: A) -> Result<Self, A::Error> {
@@ -492,11 +494,9 @@ impl Shape for CanvasColor {
     const EXPECTING: &'static str = "a color or a gradient (an array of colors)";
 
     fn from_str<E: Error>(v: &str) -> Result<Self, E> {
-        Ok(Self::Color(ColorSpec::parse(v)))
-    }
-
-    fn from_string<E: Error>(v: String) -> Result<Self, E> {
-        Ok(Self::Color(ColorSpec::from(v)))
+        ColorSpec::parse_strict(v)
+            .map(Self::Color)
+            .map_err(E::custom)
     }
 
     /// Two strings are a pattern color (as `ColorSpec` reads them); other arrays are kept.
@@ -505,6 +505,7 @@ impl Shape for CanvasColor {
         Ok(if v.len() == 2 {
             let color = v.pop().unwrap_or_default();
             let name = v.pop().unwrap_or_default();
+            ColorSpec::parse_strict(&color).map_err(A::Error::custom)?;
             Self::Color(ColorSpec::Pattern { name, color })
         } else {
             Self::Pattern(v)

@@ -242,8 +242,14 @@ fn build_grid(table: &TableDefinition) -> Grid<'_> {
                 ContentNode::Object(o) => Some(o.as_ref()),
                 _ => None,
             };
-            let col_span = obj.and_then(|o| o.col_span).unwrap_or(1).clamp(1, cols - c);
-            let row_span = obj.and_then(|o| o.row_span).unwrap_or(1).clamp(1, rows - r);
+            let col_span = obj
+                .and_then(|o| o.props.cell.col_span)
+                .unwrap_or(1)
+                .clamp(1, cols - c);
+            let row_span = obj
+                .and_then(|o| o.props.cell.row_span)
+                .unwrap_or(1)
+                .clamp(1, rows - r);
             for row in cover.iter_mut().skip(r).take(row_span) {
                 for slot in row.iter_mut().skip(c).take(col_span) {
                     *slot = Some(anchors.len());
@@ -282,7 +288,7 @@ impl Grid<'_> {
         {
             Some(ai) => self.anchors[ai]
                 .obj
-                .and_then(|o| o.border)
+                .and_then(|o| o.props.cell.border)
                 .map_or(default, |b| b[side]),
             None => false,
         }
@@ -862,7 +868,7 @@ impl<'a> LayoutEngine<'a> {
             }
             laid?;
             let cell_end = (self.current_page, self.cursor_y);
-            let factor = match a.obj.and_then(|o| o.vertical_alignment) {
+            let factor = match a.obj.and_then(|o| o.props.cell.vertical_alignment) {
                 Some(VerticalAlignment::Middle) => 0.5,
                 Some(VerticalAlignment::Bottom) => 1.0,
                 _ => 0.0,
@@ -1005,7 +1011,7 @@ impl<'a> LayoutEngine<'a> {
         }
 
         // Fill
-        let fill = match a.obj.and_then(|o| o.fill_color.as_ref()) {
+        let fill = match a.obj.and_then(|o| o.props.cell.fill_color.as_ref()) {
             Some(s) => Fill::from_spec(s),
             None => ctx.styler.fill_color(a.row, &ctx.node, a.col)?,
         };
@@ -1013,7 +1019,10 @@ impl<'a> LayoutEngine<'a> {
         // lines to the middle of its right and bottom lines (whole lines with dontBreakRows; a
         // first or last column without its own right line reaches across it).
         let default_border = ctx.styler.default_border();
-        let raw = a.obj.and_then(|o| o.border).unwrap_or([default_border; 4]);
+        let raw = a
+            .obj
+            .and_then(|o| o.props.cell.border)
+            .unwrap_or([default_border; 4]);
         let cols = ctx.col_x.len() - 1;
         let left_line =
             raw[0] || (a.col > 0 && ctx.grid.side_drawn_by(a.row, a.col - 1, 2, default_border));
@@ -1048,7 +1057,7 @@ impl<'a> LayoutEngine<'a> {
             })
             .collect();
         if let Some(Fill { color, pattern }) = fill {
-            let opacity = match a.obj.and_then(|o| o.fill_opacity) {
+            let opacity = match a.obj.and_then(|o| o.props.cell.fill_opacity) {
                 Some(o) => o,
                 None => ctx.styler.fill_opacity(a.row, &ctx.node, a.col)?,
             }
@@ -1078,7 +1087,10 @@ impl<'a> LayoutEngine<'a> {
             }
         }
         // Borders: [left, top, right, bottom]
-        let mut flags = a.obj.and_then(|o| o.border).unwrap_or([default_border; 4]);
+        let mut flags = a
+            .obj
+            .and_then(|o| o.props.cell.border)
+            .unwrap_or([default_border; 4]);
         // Shared edges are drawn once: by the cell above (its bottom) / to the left (its right),
         // unless this row starts a page.
         let row_starts_page = self.is_flow_top(top.0, top.1);
@@ -1093,7 +1105,7 @@ impl<'a> LayoutEngine<'a> {
         {
             flags[0] = false;
         }
-        let custom = a.obj.and_then(|o| o.border_color.as_ref());
+        let custom = a.obj.and_then(|o| o.props.cell.border_color.as_ref());
         let pick = |i: usize, default: Option<Color>| -> Option<Color> {
             match custom.and_then(|b| b[i].as_ref()) {
                 Some(s) => s.color().or(default),
@@ -1115,10 +1127,13 @@ impl<'a> LayoutEngine<'a> {
         // the right and bottom lines are drawn after it.
         let overlay = a
             .obj
-            .and_then(|o| o.overlay_pattern.as_ref())
+            .and_then(|o| o.props.cell.overlay_pattern.as_ref())
             .and_then(Fill::from_spec)
             .map(|f| {
-                let opacity = a.obj.and_then(|o| o.overlay_opacity).unwrap_or(1.0);
+                let opacity = a
+                    .obj
+                    .and_then(|o| o.props.cell.overlay_opacity)
+                    .unwrap_or(1.0);
                 (f, opacity.clamp(0.0, 1.0))
             });
         let n = frags.len();

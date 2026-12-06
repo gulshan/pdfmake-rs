@@ -1,6 +1,6 @@
 use pdfmake_core::{
     ContentInput, ContentNode, ContentObject, CreatePdfOptions, DocumentDefinition, DocumentInfo,
-    NoopCallbackResolver, PageBreak, PdfMake, Style,
+    NodeKind, NodeProps, NoopCallbackResolver, PageBreak, PdfMake, Style,
 };
 
 #[test]
@@ -15,17 +15,24 @@ fn generates_valid_pdf_with_standard_fallback() {
         content: ContentInput::List(vec![
             ContentNode::Text("Hello from pdfmake-rs!".to_string()),
             ContentNode::Object(Box::new(ContentObject {
-                text: Some(Box::new(ContentNode::Text(
+                kind: NodeKind::Text(Box::new(ContentNode::Text(
                     "Second paragraph with bold and centering.".to_string(),
                 ))),
-                bold: Some(true),
-                font_size: Some(16.0),
-                ..Default::default()
+                props: NodeProps {
+                    inline: Style {
+                        bold: Some(true),
+                        font_size: Some(16.0),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
             })),
             ContentNode::Object(Box::new(ContentObject {
-                text: Some(Box::new(ContentNode::Text("Page two content".to_string()))),
-                page_break: Some(PageBreak::Before),
-                ..Default::default()
+                kind: NodeKind::Text(Box::new(ContentNode::Text("Page two content".to_string()))),
+                props: NodeProps {
+                    page_break: Some(PageBreak::Before),
+                    ..Default::default()
+                },
             })),
         ]),
         default_style: Some(Style {

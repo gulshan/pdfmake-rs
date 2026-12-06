@@ -2,12 +2,13 @@
 
 use std::rc::Rc;
 
-use crate::model::{Alignment, ContentNode, DecorationStyle};
+use crate::model::{Alignment, ContentNode, ContentObject, DecorationStyle, NodeKind};
 use crate::PdfMakeError;
 
 use super::engine::LayoutEngine;
 use super::font_cache::CachedFont;
 use super::page::{NamedDestination, OutlineEntry, PageItem, PageRef, PositionedSpan};
+use super::references::PAGE_NUMBER_PLACEHOLDER;
 use super::shaping;
 use super::style::ResolvedStyle;
 
@@ -85,10 +86,24 @@ impl<'a> LayoutEngine<'a> {
             ContentNode::Object(obj) => {
                 let mut s = parent_style.clone();
                 s.apply_object(obj, self.named_styles);
-                if let Some(ref text_node) = obj.text {
-                    self.collect_inline_runs(text_node, &s, out);
-                }
+                self.collect_object_runs(obj, &s, out);
             }
+        }
+    }
+
+    /// The runs of a text object, styled with its resolved `style`.
+    pub(super) fn collect_object_runs(
+        &self,
+        obj: &ContentObject,
+        style: &ResolvedStyle,
+        out: &mut Vec<(String, ResolvedStyle)>,
+    ) {
+        match obj.kind {
+            NodeKind::Text(ref text) => self.collect_inline_runs(text, style, out),
+            NodeKind::PageReference(_) => {
+                out.push((PAGE_NUMBER_PLACEHOLDER.to_string(), style.clone()))
+            }
+            _ => {}
         }
     }
 
@@ -387,15 +402,14 @@ impl<'a> LayoutEngine<'a> {
                         }
                         if let Some(src) = self.pending_outline.take() {
                             self.push_item(PageItem::Outline(OutlineEntry {
-                                id: src.id.clone().filter(|id| !id.is_empty()),
-                                parent_id: src.outline_parent_id.clone(),
-                                title: src.outline_text.clone().unwrap_or_else(|| {
-                                    src.text
-                                        .as_deref()
-                                        .and_then(flatten_text)
-                                        .unwrap_or_default()
-                                }),
-                                expanded: src.outline_expanded == Some(true),
+                                id: src.props.id.clone().filter(|id| !id.is_empty()),
+                                parent_id: src.props.outline_parent_id.clone(),
+                                title: src
+                                    .props
+                                    .outline_text
+                                    .clone()
+                                    .unwrap_or_else(|| object_text(src).unwrap_or_default()),
+                                expanded: src.props.outline_expanded == Some(true),
                                 x,
                                 y,
                             }));
@@ -558,6 +572,15 @@ pub(super) fn flatten_text(node: &ContentNode) -> Option<String> {
             let parts: Vec<String> = items.iter().filter_map(flatten_text).collect();
             (!parts.is_empty()).then(|| parts.concat())
         }
-        ContentNode::Object(obj) => obj.text.as_deref().and_then(flatten_text),
+        ContentNode::Object(obj) => object_text(obj),
+    }
+}
+
+/// The plain text of a text object.
+pub(super) fn object_text(obj: &ContentObject) -> Option<String> {
+    match obj.kind {
+        NodeKind::Text(ref text) => flatten_text(text),
+        NodeKind::PageReference(_) => Some(PAGE_NUMBER_PLACEHOLDER.to_string()),
+        _ => None,
     }
 }

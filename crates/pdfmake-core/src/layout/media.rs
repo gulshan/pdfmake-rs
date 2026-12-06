@@ -5,7 +5,8 @@ use std::sync::Arc;
 
 use crate::images::{decode_image, parse_svg, resolve_image_bytes, ImageData};
 use crate::model::{
-    Alignment, Color, ColorSpec, ContentObject, Dimension, Fit, ImageSource, LinkTargets,
+    Alignment, Color, ColorSpec, ContentObject, Dimension, Fit, ImageContent, ImageNode,
+    ImageSource, LinkTargets, QrNode,
 };
 use crate::PdfMakeError;
 
@@ -15,36 +16,38 @@ use super::page::{LinkArea, PageItem, PositionedAttachment, PositionedImage};
 use super::style::ResolvedStyle;
 
 impl<'a> LayoutEngine<'a> {
-    /// Loads (or fetches from the shared cache) the image or SVG of an object node.
+    /// Loads (or fetches from the shared cache) the image or SVG of an image node.
     pub(super) fn load_image(
         &self,
-        obj: &ContentObject,
+        image: &ImageNode,
     ) -> Result<(usize, Arc<ImageData>), PdfMakeError> {
         let mut store = self.images.borrow_mut();
-        if let Some(ref src) = obj.image {
-            // Key by the resolved source so aliases of the same image share one XObject.
-            let key = self
-                .doc_images
-                .and_then(|m| m.get(src))
-                .map_or(src.as_str(), ImageSource::url);
-            store.get_or_load(key, || {
-                let bytes = resolve_image_bytes(src, self.doc_images, self.vfs)?;
-                decode_image(&bytes)
-            })
-        } else if let Some(ref markup) = obj.svg {
-            store.get_or_load(&format!("svg:{markup}"), || parse_svg(markup))
-        } else {
-            Err(PdfMakeError::InvalidDocument("node has no image".into()))
+        match image.content {
+            ImageContent::Raster(ref src) => {
+                // Key by the resolved source so aliases of the same image share one XObject.
+                let key = self
+                    .doc_images
+                    .and_then(|m| m.get(src))
+                    .map_or(src.as_str(), ImageSource::url);
+                store.get_or_load(key, || {
+                    let bytes = resolve_image_bytes(src, self.doc_images, self.vfs)?;
+                    decode_image(&bytes)
+                })
+            }
+            ImageContent::Svg(ref markup) => {
+                store.get_or_load(&format!("svg:{markup}"), || parse_svg(markup))
+            }
         }
     }
 
     pub(super) fn layout_image(
         &mut self,
         obj: &ContentObject,
+        node: &ImageNode,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
-        let (image, data) = self.load_image(obj)?;
-        let (w, h, draw, clip) = image_box(obj, &data);
+        let (image, data) = self.load_image(node)?;
+        let (w, h, draw, clip) = image_box(obj, node, &data);
         self.ensure_space(h)?;
         let x = match style.alignment {
             Alignment::Left | Alignment::Justify => self.area_left,
@@ -58,15 +61,15 @@ impl<'a> LayoutEngine<'a> {
             width: draw[2],
             height: draw[3],
             image,
-            opacity: obj.opacity.unwrap_or(1.0).clamp(0.0, 1.0),
+            opacity: obj.props.inline.opacity.unwrap_or(1.0).clamp(0.0, 1.0),
             clip: clip.then_some([x, y, w, h]),
         }));
         // pdfmake: images and SVGs link only with their own `link*` properties.
         if let Some(targets) = LinkTargets::merge(
             None,
-            obj.link.as_ref(),
-            obj.link_to_page,
-            obj.link_to_destination.as_ref(),
+            obj.props.inline.link.as_ref(),
+            obj.props.inline.link_to_page,
+            obj.props.inline.link_to_destination.as_ref(),
         ) {
             let rect = if clip {
                 [x, y, w, h]
@@ -76,7 +79,7 @@ impl<'a> LayoutEngine<'a> {
             self.push_link(rect, targets);
         }
         // pdfmake renders `linkToFile` for images only.
-        if let (Some(file), Some(_)) = (&obj.link_to_file, &obj.image) {
+        if let (Some(file), ImageContent::Raster(_)) = (&node.link_to_file, &node.content) {
             let rect = [x + draw[0], y + draw[1], draw[2], draw[3]];
             self.push_item(PageItem::Attachment(PositionedAttachment {
                 rect,
@@ -103,9 +106,10 @@ impl<'a> LayoutEngine<'a> {
     pub(super) fn layout_qr(
         &mut self,
         obj: &ContentObject,
+        qr: &QrNode,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
-        let code = qr_code(obj)?;
+        let code = qr_code(obj, qr)?;
         self.ensure_space(code.size)?;
         let offset = match style.alignment {
             Alignment::Right => self.area_width - code.size,
@@ -156,22 +160,21 @@ pub(super) struct QrCode {
     pub(super) foreground: Color,
 }
 
-pub(super) fn qr_code(obj: &ContentObject) -> Result<QrCode, PdfMakeError> {
-    let data = obj.qr.as_deref().unwrap_or_default();
+pub(super) fn qr_code(obj: &ContentObject, qr: &QrNode) -> Result<QrCode, PdfMakeError> {
     let options = crate::qr::QrOptions {
-        version: obj.version,
-        ecc_level: obj.ecc_level.as_deref(),
-        mode: obj.mode.as_deref(),
-        mask: obj.mask,
+        version: qr.version,
+        ecc_level: qr.ecc_level.as_deref(),
+        mode: qr.mode.as_deref(),
+        mask: qr.mask,
     };
-    let matrix = crate::qr::encode_matrix(data, &options)
+    let matrix = crate::qr::encode_matrix(&qr.data, &options)
         .map_err(|e| PdfMakeError::InvalidDocument(format!("QR code: {e}")))?;
     let n = matrix.len() as f32;
-    let module = match obj.fit {
+    let module = match qr.fit {
         Some(Fit::Size(fit)) if fit != 0.0 => (fit / n).floor(),
         _ => 5.0,
     };
-    let padding = obj.padding.unwrap_or(0.0);
+    let padding = qr.padding.unwrap_or(0.0);
     let white = Color::rgb(255, 255, 255);
     Ok(QrCode {
         size: n * module + module * padding * 2.0,
@@ -179,10 +182,13 @@ pub(super) fn qr_code(obj: &ContentObject) -> Result<QrCode, PdfMakeError> {
         padding,
         matrix,
         background: obj
-            .background_color()
-            .and_then(Color::parse)
+            .props
+            .inline
+            .background
+            .as_ref()
+            .and_then(ColorSpec::color)
             .unwrap_or(white),
-        foreground: obj
+        foreground: qr
             .foreground
             .as_ref()
             .and_then(ColorSpec::color)
@@ -198,9 +204,13 @@ pub(super) fn fixed_dimension(d: &Option<Dimension>) -> Option<f32> {
 }
 
 /// pdfmake image sizing. Returns `(box_w, box_h, [dx, dy, draw_w, draw_h], clip)`.
-pub(super) fn image_box(obj: &ContentObject, data: &ImageData) -> (f32, f32, [f32; 4], bool) {
+pub(super) fn image_box(
+    obj: &ContentObject,
+    image: &ImageNode,
+    data: &ImageData,
+) -> (f32, f32, [f32; 4], bool) {
     let (iw, ih) = (data.width.max(f32::EPSILON), data.height.max(f32::EPSILON));
-    if let Some(Fit::Box([fw, fh])) = obj.fit {
+    if let Some(Fit::Box([fw, fh])) = image.fit {
         let factor = if iw / ih > fw / fh.max(f32::EPSILON) {
             fw / iw
         } else {
@@ -209,9 +219,15 @@ pub(super) fn image_box(obj: &ContentObject, data: &ImageData) -> (f32, f32, [f3
         let (w, h) = (iw * factor, ih * factor);
         return (w, h, [0.0, 0.0, w, h], false);
     }
-    if let Some(ref cover) = obj.cover {
-        let bw = cover.width.or(fixed_dimension(&obj.width)).unwrap_or(iw);
-        let bh = cover.height.or(fixed_dimension(&obj.height)).unwrap_or(ih);
+    if let Some(ref cover) = image.cover {
+        let bw = cover
+            .width
+            .or(fixed_dimension(&obj.props.width))
+            .unwrap_or(iw);
+        let bh = cover
+            .height
+            .or(fixed_dimension(&obj.props.height))
+            .unwrap_or(ih);
         let factor = (bw / iw).max(bh / ih);
         let (dw, dh) = (iw * factor, ih * factor);
         let dx = match cover.align.as_deref() {
@@ -228,22 +244,25 @@ pub(super) fn image_box(obj: &ContentObject, data: &ImageData) -> (f32, f32, [f3
     }
     // pdfmake measureImageWithDimensions
     let ratio = iw / ih;
-    let (nw, nh) = (fixed_dimension(&obj.width), fixed_dimension(&obj.height));
+    let (nw, nh) = (
+        fixed_dimension(&obj.props.width),
+        fixed_dimension(&obj.props.height),
+    );
     let mut w = nw.unwrap_or_else(|| nh.map_or(iw, |h| h * ratio));
     let mut h = nh.unwrap_or_else(|| nw.map_or(ih, |w| w / ratio));
-    if let Some(max) = obj.max_width.filter(|&m| m < w) {
+    if let Some(max) = image.max_width.filter(|&m| m < w) {
         w = max;
         h = w / ratio;
     }
-    if let Some(max) = obj.max_height.filter(|&m| m < h) {
+    if let Some(max) = image.max_height.filter(|&m| m < h) {
         h = max;
         w = h * ratio;
     }
-    if let Some(min) = obj.min_width.filter(|&m| m > w) {
+    if let Some(min) = image.min_width.filter(|&m| m > w) {
         w = min;
         h = w / ratio;
     }
-    if let Some(min) = obj.min_height.filter(|&m| m > h) {
+    if let Some(min) = image.min_height.filter(|&m| m > h) {
         h = min;
         w = h * ratio;
     }

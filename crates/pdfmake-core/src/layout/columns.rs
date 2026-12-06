@@ -132,8 +132,8 @@ impl<'a> LayoutEngine<'a> {
         let mut maxs = Vec::with_capacity(cols.len());
         for col in cols {
             specs.push(match col {
-                ContentNode::Object(obj) if obj.width.is_some() => {
-                    table::parse_dimension(obj.width.as_ref())
+                ContentNode::Object(obj) if obj.props.width.is_some() => {
+                    table::parse_dimension(obj.props.width.as_ref())
                 }
                 _ => table::ColSpec::Fill,
             });

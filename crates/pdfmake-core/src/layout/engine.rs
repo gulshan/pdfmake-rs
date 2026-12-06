@@ -405,12 +405,13 @@ impl<'a> LayoutEngine<'a> {
         self.records.push(NodeRecord {
             key,
             info: NodeInfo {
-                id: obj.and_then(|o| o.id.clone()),
-                headline_level: obj.and_then(|o| o.headline_level),
+                id: obj.and_then(|o| o.props.id.clone()),
+                headline_level: obj.and_then(|o| o.props.headline_level),
                 text: flatten_text(node),
-                style: obj.and_then(|o| o.style.clone()),
-                page_break: obj.and_then(|o| o.page_break),
-                page_orientation: obj.and_then(|o| o.page_orientation.and_then(|p| p.value())),
+                style: obj.and_then(|o| o.props.style.clone()),
+                page_break: obj.and_then(|o| o.props.page_break),
+                page_orientation: obj
+                    .and_then(|o| o.props.page_orientation.and_then(|p| p.value())),
                 node_type: node_type(node),
                 page_numbers: Vec::new(),
                 pages: 0,
@@ -418,7 +419,7 @@ impl<'a> LayoutEngine<'a> {
             },
             start_page: self.current_page,
             end_page: self.current_page,
-            has_explicit_break: obj.is_some_and(|o| o.page_break.is_some()),
+            has_explicit_break: obj.is_some_and(|o| o.props.page_break.is_some()),
         });
         self.record_index.insert(key, idx);
         Some(idx)

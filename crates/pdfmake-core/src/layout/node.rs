@@ -1,12 +1,13 @@
 //! Laying out one node: dispatch on its type, unbreakable blocks, and absolute/relative
 //! positioning.
 
-use crate::model::{ContentNode, ContentObject, PageBreak, UnbreakableOverflowPolicy};
+use crate::model::{ContentNode, ContentObject, NodeKind, PageBreak, UnbreakableOverflowPolicy};
 use crate::PdfMakeError;
 
 use super::engine::{LayoutEngine, Snake};
 use super::media::fixed_dimension;
 use super::page::{PageItem, PositionedAttachment};
+use super::references::PAGE_NUMBER_PLACEHOLDER;
 use super::style::{ResolvedStyle, ZERO_MARGINS};
 
 /// Flow state saved while a positioned node is laid out (pdfmake `beginDetachedBlock`).
@@ -38,21 +39,22 @@ pub(super) fn node_id(obj: &ContentObject) -> Option<&str> {
             _ => None,
         }
     }
-    obj.id
+    obj.props
+        .id
         .as_deref()
         .filter(|id| !id.is_empty())
-        .or_else(|| obj.text.as_deref().and_then(in_node))
+        .or_else(|| obj.kind.text().and_then(in_node))
 }
 
 /// pdfmake `processLeaf`: the text node itself when it has `outline`, else the last of
 /// its inline items that has it.
 pub(super) fn outline_source(obj: &ContentObject) -> Option<&ContentObject> {
-    if obj.outline == Some(true) {
+    if obj.props.outline == Some(true) {
         return Some(obj);
     }
-    match obj.text.as_deref() {
+    match obj.kind.text() {
         Some(ContentNode::Array(items)) => items.iter().rev().find_map(|item| match item {
-            ContentNode::Object(o) if o.outline == Some(true) => Some(&**o),
+            ContentNode::Object(o) if o.props.outline == Some(true) => Some(&**o),
             _ => None,
         }),
         _ => None,
@@ -87,18 +89,18 @@ impl<'a> LayoutEngine<'a> {
                 Ok(())
             }
             ContentNode::Object(obj) => {
-                let orientation = obj.page_orientation.and_then(|p| p.value());
-                if obj.page_break == Some(PageBreak::Before) || self.forced.contains(&key) {
+                let orientation = obj.props.page_orientation.and_then(|p| p.value());
+                if obj.props.page_break == Some(PageBreak::Before) || self.forced.contains(&key) {
                     self.break_page(orientation)?;
                 }
                 let rec = self.begin_record(key, node);
-                if obj.unbreakable == Some(true) {
+                if obj.props.unbreakable == Some(true) {
                     self.layout_unbreakable(obj, parent_style, rec)?;
                 } else {
                     self.layout_object_inner(obj, parent_style)?;
                 }
                 self.end_record(rec);
-                if obj.page_break == Some(PageBreak::After) {
+                if obj.props.page_break == Some(PageBreak::After) {
                     self.break_page(orientation)?;
                 }
                 Ok(())
@@ -157,48 +159,56 @@ impl<'a> LayoutEngine<'a> {
         self.area_left += style.margin.left;
         self.area_width = (self.area_width - style.margin.left - style.margin.right).max(1.0);
 
-        if let Some(ref text_node) = obj.text {
-            self.pending_destination = node_id(obj);
-            self.pending_outline = outline_source(obj);
-            let laid_out = self.layout_text_node(text_node, &style);
-            self.pending_destination = None;
-            self.pending_outline = None;
-            laid_out?;
-        } else if let Some(ref stack) = obj.stack {
-            for child in stack {
-                self.layout_node(child, &style)?;
+        match obj.kind {
+            NodeKind::Text(_) | NodeKind::PageReference(_) | NodeKind::TextReference(_) => {
+                self.pending_destination = node_id(obj);
+                self.pending_outline = outline_source(obj);
+                let laid_out = match obj.kind {
+                    NodeKind::Text(ref text) => self.layout_text_node(text, &style),
+                    // Prepared references: a page number placeholder, or (unresolved) nothing.
+                    NodeKind::PageReference(_) => self.layout_text(PAGE_NUMBER_PLACEHOLDER, &style),
+                    _ => self.layout_text("", &style),
+                };
+                self.pending_destination = None;
+                self.pending_outline = None;
+                laid_out?;
             }
-        } else if let Some(ref cols) = obj.columns {
-            let gap = style.column_gap;
-            if obj.snaking_columns == Some(true) {
-                self.layout_snaking_columns(cols, gap, &style)?;
-            } else {
-                self.layout_columns(cols, gap, &style)?;
+            NodeKind::Stack(ref stack) => {
+                for child in stack {
+                    self.layout_node(child, &style)?;
+                }
             }
-        } else if let Some(ref items) = obj.ul {
-            self.layout_list(obj, items, false, &style)?;
-        } else if let Some(ref items) = obj.ol {
-            self.layout_list(obj, items, true, &style)?;
-        } else if let Some(ref table) = obj.table {
-            self.layout_table(table, obj.layout.as_ref(), &style, obj.table_alignment)?;
-        } else if obj.image.is_some() || obj.svg.is_some() {
-            self.layout_image(obj, &style)?;
-        } else if let Some(ref vectors) = obj.canvas {
-            self.layout_canvas(vectors, &style)?;
-        } else if obj.qr.is_some() {
-            self.layout_qr(obj, &style)?;
-        } else if let Some(ref file) = obj.attachment {
-            // pdfmake `measureAttachment` / `addAttachment`: an icon area, not aligned.
-            let w = fixed_dimension(&obj.width).unwrap_or(7.0);
-            let h = fixed_dimension(&obj.height).unwrap_or(18.0);
-            self.ensure_space(h)?;
-            self.push_item(PageItem::Attachment(PositionedAttachment {
-                rect: [self.area_left, self.cursor_y, w, h],
-                file: file.clone(),
-                icon: obj.icon.clone(),
-                appearance_bbox: None,
-            }));
-            self.cursor_y += h;
+            NodeKind::Columns(ref cols) => {
+                let gap = style.column_gap;
+                if cols.snaking == Some(true) {
+                    self.layout_snaking_columns(&cols.columns, gap, &style)?;
+                } else {
+                    self.layout_columns(&cols.columns, gap, &style)?;
+                }
+            }
+            NodeKind::List(ref list) => self.layout_list(obj, list, &style)?,
+            NodeKind::Table(ref t) => {
+                self.layout_table(&t.table, t.layout.as_ref(), &style, t.alignment)?;
+            }
+            NodeKind::Image(ref image) => self.layout_image(obj, image, &style)?,
+            NodeKind::Canvas(ref vectors) => self.layout_canvas(vectors, &style)?,
+            NodeKind::Qr(ref qr) => self.layout_qr(obj, qr, &style)?,
+            NodeKind::Attachment(ref a) => {
+                // pdfmake `measureAttachment` / `addAttachment`: an icon area, not aligned.
+                let w = fixed_dimension(&obj.props.width).unwrap_or(7.0);
+                let h = fixed_dimension(&obj.props.height).unwrap_or(18.0);
+                self.ensure_space(h)?;
+                self.push_item(PageItem::Attachment(PositionedAttachment {
+                    rect: [self.area_left, self.cursor_y, w, h],
+                    file: a.file.clone(),
+                    icon: a.icon.clone(),
+                    appearance_bbox: None,
+                }));
+                self.cursor_y += h;
+            }
+            // Sections are laid out by `layout_body`; tables of contents are expanded before
+            // layout.
+            NodeKind::Section(_) | NodeKind::Toc(_) | NodeKind::Empty => {}
         }
 
         (self.area_left, self.area_width) = self.shifted_area(saved.0, saved.1, saved.2, saved.3);
@@ -217,7 +227,7 @@ impl<'a> LayoutEngine<'a> {
         obj: &ContentObject,
         style: &mut ResolvedStyle,
     ) -> Option<Detached> {
-        if obj.absolute_position.is_none() && obj.relative_position.is_none() {
+        if obj.props.absolute_position.is_none() && obj.props.relative_position.is_none() {
             return None;
         }
         let mut saved = Detached {
@@ -236,7 +246,7 @@ impl<'a> LayoutEngine<'a> {
         };
         style.margin = ZERO_MARGINS;
         self.row_break_offset = 0.0;
-        if let Some(p) = obj.absolute_position {
+        if let Some(p) = obj.props.absolute_position {
             let x = p.x.unwrap_or(0.0);
             // Headers, footers and backgrounds span the whole page.
             let right = if self.fixed_area {
@@ -250,13 +260,9 @@ impl<'a> LayoutEngine<'a> {
             self.reserved_bottom = 0.0;
             // pdfmake `addImage`, `addCanvas`, …: only nodes without `absolutePosition` move to
             // the next page when they do not fit.
-            self.no_break = obj.image.is_some()
-                || obj.svg.is_some()
-                || obj.canvas.is_some()
-                || obj.qr.is_some()
-                || obj.attachment.is_some();
+            self.no_break = obj.kind.is_box();
         }
-        if let Some(p) = obj.relative_position {
+        if let Some(p) = obj.props.relative_position {
             self.area_left += p.x.unwrap_or(0.0);
             self.cursor_y += p.y.unwrap_or(0.0);
         }
@@ -291,30 +297,6 @@ pub(super) fn node_type(node: &ContentNode) -> &'static str {
     match node {
         ContentNode::Text(_) | ContentNode::Number(_) => "text",
         ContentNode::Array(_) => "stack",
-        ContentNode::Object(o) => {
-            if o.text.is_some() {
-                "text"
-            } else if o.stack.is_some() {
-                "stack"
-            } else if o.columns.is_some() {
-                "columns"
-            } else if o.ul.is_some() {
-                "ul"
-            } else if o.ol.is_some() {
-                "ol"
-            } else if o.table.is_some() {
-                "table"
-            } else if o.image.is_some() {
-                "image"
-            } else if o.svg.is_some() {
-                "svg"
-            } else if o.qr.is_some() {
-                "qr"
-            } else if o.attachment.is_some() {
-                "attachment"
-            } else {
-                "unknown"
-            }
-        }
+        ContentNode::Object(o) => o.kind.name(),
     }
 }

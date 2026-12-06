@@ -6,7 +6,7 @@ use std::rc::Rc;
 use crate::fonts::{FontRegistry, FontStyle};
 use crate::model::{
     Alignment, Color, ColorSpec, ContentObject, Decoration, DecorationStyle, DocumentDefinition,
-    LinkTargets, PageMargins, Style, StyleRef, WordBreak,
+    LinkTargets, NodeKind, PageMargins, Style, StyleRef, WordBreak,
 };
 
 use super::canvas::Fill;
@@ -48,7 +48,7 @@ pub struct ResolvedStyle {
     pub page_ref: Option<Rc<str>>,
 }
 
-/// Style properties shared by `Style` and `ContentObject` beyond the basic ones.
+/// Style properties beyond the basic ones.
 macro_rules! apply_text_extras {
     ($self:ident, $src:expr) => {{
         let src = $src;
@@ -227,53 +227,15 @@ impl ResolvedStyle {
         obj: &ContentObject,
         named_styles: Option<&HashMap<String, Style>>,
     ) {
-        if let Some(ref style) = obj.style {
+        if let Some(ref style) = obj.props.style {
             self.apply_style_ref(style, named_styles);
         }
-        if let Some(ref font) = obj.font {
-            self.font = font.clone();
-        }
-        if let Some(size) = obj.font_size {
-            self.font_size = size;
-        }
-        if let Some(bold) = obj.bold {
-            self.bold = bold;
-        }
-        if let Some(italics) = obj.italics {
-            self.italics = italics;
-        }
-        if let Some(c) = obj.color.as_ref().and_then(ColorSpec::color) {
-            self.color = c;
-        }
-        if let Some(bg) = obj.background_fill() {
-            self.background = Fill::from_spec(&bg);
-        }
-        if let Some(alignment) = obj.alignment {
-            self.alignment = alignment;
-        }
-        if let Some(lh) = obj.line_height {
-            self.line_height = lh;
-        }
-        if let Some(cs) = obj.character_spacing {
-            self.character_spacing = cs;
-        }
-        if let Some(dec) = obj.decoration {
-            self.decoration = Some(dec);
-        }
-        match obj.margin {
-            Some(ref m) => self.margin = m.resolve(),
-            None => obj.margin_sides().apply_to(&mut self.margin),
-        }
-        if let Some(links) = LinkTargets::merge(
-            self.links.as_ref(),
-            obj.link.as_ref(),
-            obj.link_to_page,
-            obj.link_to_destination.as_ref(),
-        ) {
-            self.links = Some(links);
-        }
-        apply_text_extras!(self, obj);
-        self.page_ref = obj.page_reference.as_deref().map(Rc::from);
+        self.apply_style(&obj.props.inline);
+        // A prepared `pageReference` shows the page of this destination.
+        self.page_ref = match obj.kind {
+            NodeKind::PageReference(ref dest) => Some(Rc::from(dest.as_str())),
+            _ => None,
+        };
     }
 }
 

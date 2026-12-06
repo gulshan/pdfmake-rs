@@ -1,8 +1,8 @@
 use pdfmake_core::layout::layout_document;
 use pdfmake_core::layout::shaping::{shape_text, wrap_text_uax14};
 use pdfmake_core::{
-    ContentInput, ContentNode, ContentObject, CreatePdfOptions, DocumentDefinition,
-    NoopCallbackResolver, PageOrientation, PdfMake, UnbreakableOverflowPolicy,
+    ContentInput, ContentNode, ContentObject, CreatePdfOptions, DocumentDefinition, NodeKind,
+    NodeProps, NoopCallbackResolver, PageOrientation, PdfMake, UnbreakableOverflowPolicy,
 };
 
 #[test]
@@ -75,9 +75,11 @@ fn unbreakable_block_moves_to_next_page_and_errors_on_overflow() {
         .map(|i| ContentNode::Text(format!("Unbreakable line {i}")))
         .collect();
     nodes.push(ContentNode::Object(Box::new(ContentObject {
-        stack: Some(block_lines),
-        unbreakable: Some(true),
-        ..Default::default()
+        kind: NodeKind::Stack(block_lines),
+        props: NodeProps {
+            unbreakable: Some(true),
+            ..Default::default()
+        },
     })));
 
     let doc = DocumentDefinition {
@@ -96,9 +98,11 @@ fn unbreakable_block_moves_to_next_page_and_errors_on_overflow() {
         .collect();
     let err_doc = DocumentDefinition {
         content: ContentInput::List(vec![ContentNode::Object(Box::new(ContentObject {
-            stack: Some(huge_lines),
-            unbreakable: Some(true),
-            ..Default::default()
+            kind: NodeKind::Stack(huge_lines),
+            props: NodeProps {
+                unbreakable: Some(true),
+                ..Default::default()
+            },
         }))]),
         unbreakable_overflow: Some(UnbreakableOverflowPolicy::Error),
         ..Default::default()

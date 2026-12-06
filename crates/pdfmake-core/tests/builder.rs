@@ -212,15 +212,75 @@ fn font_family_from_bytes() {
 }
 
 #[test]
+fn json_node_kind_follows_pdfmake_precedence() {
+    let kind = |json: &str| serde_json::from_str::<ContentObject>(json).unwrap().kind;
+    assert!(matches!(
+        kind(r#"{ "text": "t", "stack": [] }"#),
+        NodeKind::Stack(_)
+    ));
+    assert!(matches!(
+        kind(r#"{ "text": "t", "columns": [] }"#),
+        NodeKind::Columns(_)
+    ));
+    assert!(matches!(kind(r#"{ "text": "t", "ol": [] }"#), NodeKind::List(l) if l.ordered));
+    assert!(matches!(
+        kind(r#"{ "columns": [], "ul": [] }"#),
+        NodeKind::Columns(_)
+    ));
+    assert!(matches!(
+        kind(r#"{ "text": "t", "table": { "body": [] } }"#),
+        NodeKind::Table(_)
+    ));
+    assert!(matches!(
+        kind(r#"{ "text": "t", "qr": "q" }"#),
+        NodeKind::Text(_)
+    ));
+    assert!(matches!(
+        kind(r#"{ "svg": "<svg/>", "qr": "q" }"#),
+        NodeKind::Image(_)
+    ));
+    assert!(matches!(
+        kind(r#"{ "text": "t", "pageReference": "a" }"#),
+        NodeKind::PageReference(_)
+    ));
+    assert!(matches!(
+        kind(r#"{ "toc": {}, "pageReference": "a" }"#),
+        NodeKind::Toc(_)
+    ));
+    assert!(matches!(kind(r#"{ "margin": 5 }"#), NodeKind::Empty));
+}
+
+#[test]
+fn json_node_round_trips() {
+    let json = r#"{ "ol": ["a"], "start": 3, "markerColor": "red", "background": ["stripes", "blue"], "colSpan": 2 }"#;
+    let obj: ContentObject = serde_json::from_str(json).unwrap();
+    let back: ContentObject = serde_json::from_value(serde_json::to_value(&obj).unwrap()).unwrap();
+    let NodeKind::List(list) = &back.kind else {
+        panic!("expected a list, got {:?}", back.kind);
+    };
+    assert!(list.ordered);
+    assert_eq!(list.start, Some(3));
+    assert!(back.props.marker_color.is_some());
+    assert_eq!(
+        back.props.inline.background,
+        Some(ColorSpec::pattern_fill("stripes", "blue"))
+    );
+    assert_eq!(back.props.cell.col_span, Some(2));
+}
+
+#[test]
 fn json_keywords_parse_into_typed_values() {
     let obj: ContentObject = serde_json::from_str(
-        r#"{ "text": "x", "color": "nope", "decoration": "wavy", "width": "35%", "type": "lower-alpha" }"#,
+        r#"{ "ul": ["x"], "color": "nope", "decoration": "wavy", "width": "35%", "type": "lower-alpha" }"#,
     )
     .unwrap();
-    assert_eq!(obj.color, Some(ColorSpec::Raw("nope".into())));
-    assert_eq!(obj.decoration, Some(Decoration::Other));
-    assert_eq!(obj.width, Some(Dimension::Percent(35.0)));
-    assert_eq!(obj.list_type, Some(ListType::LowerAlpha));
+    assert_eq!(obj.props.inline.color, Some(ColorSpec::Raw("nope".into())));
+    assert_eq!(obj.props.inline.decoration, Some(Decoration::Other));
+    assert_eq!(obj.props.width, Some(Dimension::Percent(35.0)));
+    let NodeKind::List(list) = &obj.kind else {
+        panic!("expected a list, got {:?}", obj.kind);
+    };
+    assert_eq!(list.list_type, Some(ListType::LowerAlpha));
 
     let widths: Vec<Dimension> =
         serde_json::from_str(r#"[10, "auto", "*", "star", " 12.5 %"]"#).unwrap();

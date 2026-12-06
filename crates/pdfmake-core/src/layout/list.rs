@@ -1,7 +1,8 @@
 //! `ul` and `ol` nodes and their markers.
 
 use crate::model::{
-    ColorSpec, ContentNode, ContentObject, DecorationStyle, ListSeparator, ListType,
+    ColorSpec, ContentNode, ContentObject, DecorationStyle, ListNode, ListSeparator, ListType,
+    NodeKind,
 };
 use crate::PdfMakeError;
 
@@ -32,23 +33,22 @@ impl<'a> LayoutEngine<'a> {
     /// and the marker of each item (`None` for nested lists and `type: none`).
     pub(super) fn list_markers(
         &self,
-        obj: &ContentObject,
-        items: &'a [ContentNode],
-        ordered: bool,
+        list: &'a ListNode,
         style: &ResolvedStyle,
     ) -> Result<(f32, Vec<Option<MarkerKind>>), PdfMakeError> {
+        let items = &list.items;
         let mut gap = self.measure_run("9. ", style)?.0;
-        let is_list = |n: &ContentNode| matches!(n, ContentNode::Object(o) if o.ul.is_some() || o.ol.is_some());
+        let is_list = |n: &ContentNode| matches!(n, ContentNode::Object(o) if matches!(o.kind, NodeKind::List(_)));
         let item_type = |n: &'a ContentNode| match n {
-            ContentNode::Object(o) => o.item_list_type,
+            ContentNode::Object(o) => o.props.item_list_type,
             _ => None,
         };
-        let list_type = obj.list_type;
+        let list_type = list.list_type;
         let mut markers = Vec::with_capacity(items.len());
 
-        if ordered {
-            let reversed = obj.reversed.unwrap_or(false);
-            let mut counter = obj.start.unwrap_or_else(|| {
+        if list.ordered {
+            let reversed = list.reversed.unwrap_or(false);
+            let mut counter = list.start.unwrap_or_else(|| {
                 if reversed {
                     items.iter().filter(|n| !is_list(n)).count() as i32
                 } else {
@@ -61,11 +61,11 @@ impl<'a> LayoutEngine<'a> {
                     continue;
                 }
                 let value = match item {
-                    ContentNode::Object(o) => o.counter.unwrap_or(counter),
+                    ContentNode::Object(o) => o.props.counter.unwrap_or(counter),
                     _ => counter,
                 };
                 let kind = item_type(item).or(list_type).unwrap_or(ListType::Decimal);
-                let text = ordered_marker_text(value, kind, obj.separator.as_ref());
+                let text = ordered_marker_text(value, kind, list.separator.as_ref());
                 if let Some(ref t) = text {
                     gap = gap.max(self.measure_run(t, style)?.0);
                 }
@@ -92,13 +92,12 @@ impl<'a> LayoutEngine<'a> {
     pub(super) fn layout_list(
         &mut self,
         obj: &'a ContentObject,
-        items: &'a [ContentNode],
-        ordered: bool,
+        list: &'a ListNode,
         style: &ResolvedStyle,
     ) -> Result<(), PdfMakeError> {
-        let (gap, markers) = self.list_markers(obj, items, ordered, style)?;
+        let (gap, markers) = self.list_markers(list, style)?;
         let mut marker_style = style.clone();
-        if let Some(c) = obj.marker_color.as_ref().and_then(ColorSpec::color) {
+        if let Some(c) = obj.props.marker_color.as_ref().and_then(ColorSpec::color) {
             marker_style.color = c;
         }
 
@@ -107,12 +106,12 @@ impl<'a> LayoutEngine<'a> {
         self.area_left += gap;
         self.area_width = (self.area_width - gap).max(1.0);
 
-        for (item, marker) in items.iter().zip(markers) {
+        for (item, marker) in list.items.iter().zip(markers) {
             let depth = self.pending_markers.len();
             if let Some(kind) = marker {
                 let mut ms = marker_style.clone();
                 if let ContentNode::Object(o) = item {
-                    if let Some(c) = o.marker_color.as_ref().and_then(ColorSpec::color) {
+                    if let Some(c) = o.props.marker_color.as_ref().and_then(ColorSpec::color) {
                         ms.color = c;
                     }
                 }

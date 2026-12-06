@@ -1,6 +1,6 @@
 //! Minimum and maximum widths of nodes (pdfmake `DocMeasure`), for auto-sized columns and cells.
 
-use crate::model::{ContentNode, Dimension};
+use crate::model::{ContentNode, Dimension, NodeKind};
 use crate::PdfMakeError;
 
 use super::engine::LayoutEngine;
@@ -32,64 +32,74 @@ impl<'a> LayoutEngine<'a> {
                 s.margin = ZERO_MARGINS;
                 s.apply_object(obj, self.named_styles);
                 let horiz = s.margin.left + s.margin.right;
-                if let Some(Dimension::Fixed(w)) = obj.width {
+                if let Some(Dimension::Fixed(w)) = obj.props.width {
                     return Ok((w + horiz, w + horiz));
                 }
-                let (mn, mx) = if let Some(ref t) = obj.text {
-                    let mut runs = Vec::new();
-                    self.collect_inline_runs(t, &s, &mut runs);
-                    self.text_min_max(&runs, &s)?
-                } else if let Some(ref stack) = obj.stack {
-                    let mut out = (0.0f32, 0.0f32);
-                    for child in stack {
-                        let (a, b) = self.measure_min_max(child, &s)?;
-                        out = (out.0.max(a), out.1.max(b));
+                let (mn, mx) = match obj.kind {
+                    NodeKind::Text(_) | NodeKind::PageReference(_) | NodeKind::TextReference(_) => {
+                        let mut runs = Vec::new();
+                        self.collect_object_runs(obj, &s, &mut runs);
+                        self.text_min_max(&runs, &s)?
                     }
-                    out
-                } else if let Some(ref cols) = obj.columns {
-                    // pdfmake ColumnCalculator.measureMinMax
-                    let gap = s.column_gap * cols.len().saturating_sub(1) as f32;
-                    let (specs, mins, maxs) = self.column_measures(cols, &s)?;
-                    let mut out = (gap, gap);
-                    let mut star = (0.0f32, 0.0f32, 0usize);
-                    for (i, spec) in specs.iter().enumerate() {
-                        match spec {
-                            table::ColSpec::Fill => {
-                                star = (star.0.max(mins[i]), star.1.max(maxs[i]), star.2 + 1)
-                            }
-                            table::ColSpec::Fixed(w) => out = (out.0 + w, out.1 + w),
-                            _ => out = (out.0 + mins[i], out.1 + maxs[i]),
+                    NodeKind::Stack(ref stack) => {
+                        let mut out = (0.0f32, 0.0f32);
+                        for child in stack {
+                            let (a, b) = self.measure_min_max(child, &s)?;
+                            out = (out.0.max(a), out.1.max(b));
                         }
+                        out
                     }
-                    (
-                        out.0 + star.0 * star.2 as f32,
-                        out.1 + star.1 * star.2 as f32,
-                    )
-                } else if let Some(items) = obj.ul.as_ref().or(obj.ol.as_ref()) {
-                    let mut out = (0.0f32, 0.0f32);
-                    for child in items {
-                        let (a, b) = self.measure_min_max(child, &s)?;
-                        out = (out.0.max(a), out.1.max(b));
+                    NodeKind::Columns(ref cols) => {
+                        // pdfmake ColumnCalculator.measureMinMax
+                        let cols = &cols.columns;
+                        let gap = s.column_gap * cols.len().saturating_sub(1) as f32;
+                        let (specs, mins, maxs) = self.column_measures(cols, &s)?;
+                        let mut out = (gap, gap);
+                        let mut star = (0.0f32, 0.0f32, 0usize);
+                        for (i, spec) in specs.iter().enumerate() {
+                            match spec {
+                                table::ColSpec::Fill => {
+                                    star = (star.0.max(mins[i]), star.1.max(maxs[i]), star.2 + 1)
+                                }
+                                table::ColSpec::Fixed(w) => out = (out.0 + w, out.1 + w),
+                                _ => out = (out.0 + mins[i], out.1 + maxs[i]),
+                            }
+                        }
+                        (
+                            out.0 + star.0 * star.2 as f32,
+                            out.1 + star.1 * star.2 as f32,
+                        )
                     }
-                    let gap = self.list_markers(obj, items, obj.ol.is_some(), &s)?.0;
-                    (out.0 + gap, out.1 + gap)
-                } else if let Some(ref table) = obj.table {
-                    self.measure_table(table, obj.layout.as_ref(), &s)?
-                } else if obj.image.is_some() || obj.svg.is_some() {
-                    let (_, data) = self.load_image(obj)?;
-                    let w = image_box(obj, &data).0;
-                    (w, w)
-                } else if let Some(ref vectors) = obj.canvas {
-                    let w = canvas::measure(vectors).0;
-                    (w, w)
-                } else if obj.qr.is_some() {
-                    let w = qr_code(obj)?.size;
-                    (w, w)
-                } else if obj.attachment.is_some() {
-                    let w = fixed_dimension(&obj.width).unwrap_or(7.0);
-                    (w, w)
-                } else {
-                    (0.0, 0.0)
+                    NodeKind::List(ref list) => {
+                        let mut out = (0.0f32, 0.0f32);
+                        for child in &list.items {
+                            let (a, b) = self.measure_min_max(child, &s)?;
+                            out = (out.0.max(a), out.1.max(b));
+                        }
+                        let gap = self.list_markers(list, &s)?.0;
+                        (out.0 + gap, out.1 + gap)
+                    }
+                    NodeKind::Table(ref t) => {
+                        self.measure_table(&t.table, t.layout.as_ref(), &s)?
+                    }
+                    NodeKind::Image(ref image) => {
+                        let (_, data) = self.load_image(image)?;
+                        let w = image_box(obj, image, &data).0;
+                        (w, w)
+                    }
+                    NodeKind::Canvas(ref vectors) => {
+                        let w = canvas::measure(vectors).0;
+                        (w, w)
+                    }
+                    NodeKind::Qr(ref qr) => {
+                        let w = qr_code(obj, qr)?.size;
+                        (w, w)
+                    }
+                    NodeKind::Attachment(_) => {
+                        let w = fixed_dimension(&obj.props.width).unwrap_or(7.0);
+                        (w, w)
+                    }
+                    NodeKind::Section(_) | NodeKind::Toc(_) | NodeKind::Empty => (0.0, 0.0),
                 };
                 Ok((mn + horiz, mx + horiz))
             }

@@ -8,8 +8,9 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 use crate::model::{
-    Alignment, ContentNode, ContentObject, Dimension, DocumentDefinition, DynamicContent,
-    PageMarginsSpec, TableDefinition, TableLayoutSpec, TableWidths, Toc, DEFAULT_TOC_ID,
+    Alignment, ContentNode, ContentObject, Dimension, DocumentDefinition, DynamicContent, NodeKind,
+    NodeProps, PageMarginsSpec, Style, TableDefinition, TableLayoutSpec, TableNode, TableWidths,
+    Toc, DEFAULT_TOC_ID,
 };
 use crate::PdfMakeError;
 
@@ -72,9 +73,11 @@ impl Refs {
     fn find_outline_tocs(&mut self, node: &ContentNode) {
         match node {
             ContentNode::Object(obj) => {
-                if let Some(toc) = obj.toc.as_deref().filter(|t| t.outlines == Some(true)) {
-                    let id = toc.id.as_deref().unwrap_or(DEFAULT_TOC_ID);
-                    self.outline_tocs.insert(id.to_string());
+                if let NodeKind::Toc(ref toc) = obj.kind {
+                    if toc.outlines == Some(true) {
+                        let id = toc.id.as_deref().unwrap_or(DEFAULT_TOC_ID);
+                        self.outline_tocs.insert(id.to_string());
+                    }
                 }
                 children(obj).for_each(|n| self.find_outline_tocs(n));
             }
@@ -90,18 +93,19 @@ impl Refs {
             }
             return;
         };
-        if is_text(obj) {
-            if let Some(item) = obj.toc_item.take() {
+        if obj.kind.is_text() {
+            if let Some(item) = obj.props.toc_item.take() {
                 if item
                     .ids()
                     .iter()
                     .any(|toc| self.outline_tocs.contains(*toc))
                 {
-                    obj.outline.get_or_insert(true);
+                    obj.props.outline.get_or_insert(true);
                 }
                 for toc in item.ids() {
                     let entries = self.tocs.entry(toc.to_string()).or_default();
                     let id = obj
+                        .props
                         .id
                         .get_or_insert_with(|| format!("toc-{toc}-{}", entries.len()))
                         .clone();
@@ -110,15 +114,15 @@ impl Refs {
                     self.entries.insert(
                         id,
                         Entry {
-                            style: obj.toc_style.clone(),
-                            margin: obj.toc_margin.clone(),
-                            number_style: obj.toc_number_style.clone(),
+                            style: obj.props.toc_style.clone(),
+                            margin: obj.props.toc_margin.clone(),
+                            number_style: obj.props.toc_number_style.clone(),
                         },
                     );
                 }
-                obj.toc_item = Some(item);
+                obj.props.toc_item = Some(item);
             }
-            if let Some(ref id) = obj.text_reference {
+            if let NodeKind::TextReference(ref id) = obj.kind {
                 self.wanted.insert(id.clone());
             }
         }
@@ -137,21 +141,22 @@ impl Refs {
         };
         let mut inner = outer;
         let own;
-        if is_text(obj) {
+        if obj.kind.is_text() {
             if inner.is_none() {
                 own = super::node::node_id(obj).map(str::to_string);
                 inner = own.as_deref();
             }
-            if let (Some(id), Some(target)) = (obj.id.as_deref(), inner) {
+            if let (Some(id), Some(target)) = (obj.props.id.as_deref(), inner) {
                 self.targets
                     .entry(id.to_string())
                     .or_insert_with(|| target.to_string());
                 if self.wanted.contains(id) && !self.texts.contains_key(id) {
-                    let text = obj
-                        .text
-                        .as_deref()
-                        .cloned()
-                        .unwrap_or_else(ContentNode::empty);
+                    // pdfmake: a reference's text is its placeholder.
+                    let text = match obj.kind {
+                        NodeKind::Text(ref t) => (**t).clone(),
+                        NodeKind::PageReference(_) => PAGE_NUMBER_PLACEHOLDER.into(),
+                        _ => ContentNode::empty(),
+                    };
                     self.texts.insert(id.to_string(), text);
                 }
             }
@@ -160,7 +165,7 @@ impl Refs {
         }
         for child in children(obj) {
             // Only text arrays keep the enclosing text node (pdfmake's `parentNode`).
-            let in_text = obj.text.as_deref().is_some_and(|t| std::ptr::eq(t, child));
+            let in_text = obj.kind.text().is_some_and(|t| std::ptr::eq(t, child));
             self.locate(child, if in_text { inner } else { None });
         }
     }
@@ -177,22 +182,19 @@ impl Refs {
         for child in children_mut(obj) {
             self.rewrite(child)?;
         }
-        if let Some(id) = obj.page_reference.take() {
-            let target = self
-                .targets
-                .get(&id)
-                .ok_or_else(|| not_found("Page", &id))?;
-            obj.text = Some(Box::new(PAGE_NUMBER_PLACEHOLDER.into()));
-            obj.link_to_destination = Some(id);
-            obj.page_reference = Some(target.clone());
-        }
-        if let Some(id) = obj.text_reference.take() {
-            let text = self.texts.get(&id).ok_or_else(|| not_found("Text", &id))?;
-            obj.text = Some(Box::new(text.clone()));
-            obj.link_to_destination = Some(id);
-        }
-        if let Some(toc) = obj.toc.take() {
-            obj.stack = Some(self.expand_toc(&toc)?);
+        match obj.kind {
+            NodeKind::PageReference(ref mut id) => {
+                let target = self.targets.get(id).ok_or_else(|| not_found("Page", id))?;
+                let id = std::mem::replace(id, target.clone());
+                obj.props.inline.link_to_destination = Some(id);
+            }
+            NodeKind::TextReference(ref id) => {
+                let text = self.texts.get(id).ok_or_else(|| not_found("Text", id))?;
+                obj.props.inline.link_to_destination = Some(id.clone());
+                obj.kind = NodeKind::Text(Box::new(text.clone()));
+            }
+            NodeKind::Toc(ref toc) => obj.kind = NodeKind::Stack(self.expand_toc(toc)?),
+            _ => {}
         }
         Ok(())
     }
@@ -238,35 +240,45 @@ impl Refs {
             let margin = entry.margin.unwrap_or_else(|| text_margin.clone());
             let m = margin.resolve();
             let text = ContentObject {
-                text: Some(Box::new(
+                kind: NodeKind::Text(Box::new(
                     self.texts
                         .get(item)
                         .cloned()
                         .unwrap_or_else(ContentNode::empty),
                 )),
-                link_to_destination: Some(target.clone()),
-                alignment: Some(Alignment::Left),
-                style: entry.style.clone().or_else(|| toc.text_style.clone()),
-                margin: Some(margin),
-                ..Default::default()
+                props: NodeProps {
+                    style: entry.style.clone().or_else(|| toc.text_style.clone()),
+                    inline: Style {
+                        link_to_destination: Some(target.clone()),
+                        alignment: Some(Alignment::Left),
+                        margin: Some(margin),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
             };
+            // A prepared page reference: the page number of `target`.
             let number = ContentObject {
-                text: Some(Box::new(PAGE_NUMBER_PLACEHOLDER.into())),
-                link_to_destination: Some(target.clone()),
-                alignment: Some(Alignment::Right),
-                page_reference: Some(target.clone()),
-                style: entry
-                    .number_style
-                    .or_else(|| toc.number_style.clone())
-                    .or_else(|| toc.text_style.clone()),
-                margin: Some(PageMarginsSpec::Quad([0.0, m.top, 0.0, m.bottom])),
-                ..Default::default()
+                kind: NodeKind::PageReference(target.clone()),
+                props: NodeProps {
+                    style: entry
+                        .number_style
+                        .or_else(|| toc.number_style.clone())
+                        .or_else(|| toc.text_style.clone()),
+                    inline: Style {
+                        link_to_destination: Some(target.clone()),
+                        alignment: Some(Alignment::Right),
+                        margin: Some(PageMarginsSpec::Quad([0.0, m.top, 0.0, m.bottom])),
+                        ..Default::default()
+                    },
+                    ..Default::default()
+                },
             };
             body.push(vec![text.into(), number.into()]);
         }
         out.push(
-            ContentObject {
-                table: Some(TableDefinition {
+            ContentObject::new(NodeKind::Table(Box::new(TableNode {
+                table: TableDefinition {
                     body,
                     widths: Some(TableWidths::PerColumn(vec![
                         Dimension::Fill,
@@ -274,10 +286,10 @@ impl Refs {
                     ])),
                     dont_break_rows: Some(true),
                     ..Default::default()
-                }),
+                },
                 layout: Some(TableLayoutSpec::Name("noBorders".into())),
-                ..Default::default()
-            }
+                alignment: None,
+            })))
             .into(),
         );
         Ok(out)
@@ -288,18 +300,13 @@ fn not_found(kind: &str, id: &str) -> PdfMakeError {
     PdfMakeError::InvalidDocument(format!("{kind} reference id not found: {id}"))
 }
 
-/// pdfmake treats nodes with `text`, `pageReference` or `textReference` as text.
-fn is_text(obj: &ContentObject) -> bool {
-    obj.text.is_some() || obj.page_reference.is_some() || obj.text_reference.is_some()
-}
-
 fn uses_references(node: &ContentNode) -> bool {
     match node {
         ContentNode::Object(o) => {
-            o.toc.is_some()
-                || o.toc_item.is_some()
-                || o.page_reference.is_some()
-                || o.text_reference.is_some()
+            matches!(
+                o.kind,
+                NodeKind::Toc(_) | NodeKind::PageReference(_) | NodeKind::TextReference(_)
+            ) || o.props.toc_item.is_some()
                 || children(o).any(uses_references)
         }
         ContentNode::Array(items) => items.iter().any(uses_references),
@@ -309,29 +316,37 @@ fn uses_references(node: &ContentNode) -> bool {
 
 /// Child nodes, in document order.
 fn children(obj: &ContentObject) -> impl Iterator<Item = &ContentNode> {
-    let boxed = [obj.text.as_deref(), obj.section.as_deref()];
-    let title = obj.toc.as_ref().and_then(|t| t.title.as_deref());
-    let lists = [&obj.stack, &obj.columns, &obj.ul, &obj.ol];
-    title
+    let (single, list, table): (Option<&ContentNode>, &[ContentNode], _) = match obj.kind {
+        NodeKind::Section(ref s) => (Some(&s.content), &[], None),
+        NodeKind::Text(ref t) => (Some(&**t), &[], None),
+        NodeKind::Toc(ref t) => (t.title.as_deref(), &[], None),
+        NodeKind::Stack(ref items) => (None, items, None),
+        NodeKind::Columns(ref c) => (None, &c.columns, None),
+        NodeKind::List(ref l) => (None, &l.items, None),
+        NodeKind::Table(ref t) => (None, &[], Some(&t.table)),
+        _ => (None, &[], None),
+    };
+    single
         .into_iter()
-        .chain(boxed.into_iter().flatten())
-        .chain(lists.into_iter().flatten().flatten())
-        .chain(obj.table.iter().flat_map(|t| t.body.iter().flatten()))
+        .chain(list)
+        .chain(table.into_iter().flat_map(|t| t.body.iter().flatten()))
 }
 
 fn children_mut(obj: &mut ContentObject) -> impl Iterator<Item = &mut ContentNode> {
-    let title = obj.toc.as_mut().and_then(|t| t.title.as_deref_mut());
-    let boxed = [obj.text.as_deref_mut(), obj.section.as_deref_mut()];
-    let lists = [&mut obj.stack, &mut obj.columns, &mut obj.ul, &mut obj.ol];
-    title
+    let (single, list, table): (Option<&mut ContentNode>, &mut [ContentNode], _) = match obj.kind {
+        NodeKind::Section(ref mut s) => (Some(&mut s.content), &mut [], None),
+        NodeKind::Text(ref mut t) => (Some(&mut **t), &mut [], None),
+        NodeKind::Toc(ref mut t) => (t.title.as_deref_mut(), &mut [], None),
+        NodeKind::Stack(ref mut items) => (None, items, None),
+        NodeKind::Columns(ref mut c) => (None, &mut c.columns, None),
+        NodeKind::List(ref mut l) => (None, &mut l.items, None),
+        NodeKind::Table(ref mut t) => (None, &mut [], Some(&mut t.table)),
+        _ => (None, &mut [], None),
+    };
+    single
         .into_iter()
-        .chain(boxed.into_iter().flatten())
-        .chain(lists.into_iter().flatten().flatten())
-        .chain(
-            obj.table
-                .iter_mut()
-                .flat_map(|t| t.body.iter_mut().flatten()),
-        )
+        .chain(list)
+        .chain(table.into_iter().flat_map(|t| t.body.iter_mut().flatten()))
 }
 
 /// The content and the static header, footer and background.

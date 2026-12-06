@@ -6,6 +6,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
 
+mod node;
+#[cfg(feature = "serde")]
+mod raw;
+
+pub use node::{
+    AttachmentNode, CellProps, ColumnsNode, ContentObject, ImageContent, ImageNode, ListNode,
+    NodeKind, NodeProps, QrNode, SectionNode, TableNode,
+};
+#[cfg(feature = "serde")]
+pub(crate) use raw::RawObject;
+
 /// Distinguishes an absent property (`None`) from an explicit `null` (`Some(None)`).
 #[cfg(feature = "serde")]
 fn double_option<'de, D, T>(d: D) -> Result<Option<Option<T>>, D::Error>
@@ -775,312 +786,6 @@ impl<'de> Deserialize<'de> for ContentNode {
     }
 }
 
-/// Object-form content node supporting text, stacks, columns, lists, tables, media, etc.
-#[derive(Debug, Clone, Default)]
-#[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "serde", serde(rename_all = "camelCase"))]
-pub struct ContentObject {
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub text: Option<Box<ContentNode>>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub stack: Option<Vec<ContentNode>>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub columns: Option<Vec<ContentNode>>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub ul: Option<Vec<ContentNode>>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub ol: Option<Vec<ContentNode>>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub table: Option<TableDefinition>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub layout: Option<TableLayoutSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub image: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub svg: Option<String>,
-    /// Vector drawing: rectangles, ellipses, lines, polylines and SVG paths.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub canvas: Option<Vec<CanvasVector>>,
-    /// Link annotations: a URL, a page number (1-based) or a named destination. Text inherits
-    /// them from enclosing nodes and styles; images and SVGs use their own.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub link: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub link_to_page: Option<f64>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub link_to_destination: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub width: Option<Dimension>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub height: Option<Dimension>,
-    /// Image/SVG: scale to fit inside `[width, height]` keeping aspect ratio. QR code: the
-    /// size to fit in (a number).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub fit: Option<Fit>,
-    /// Image/SVG: scale to cover the box and clip.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub cover: Option<ImageCover>,
-    /// Image/SVG size constraints (aspect ratio is kept).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub max_width: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub max_height: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub min_width: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub min_height: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub column_gap: Option<f32>,
-    /// Columns: the first column's content flows into the next columns, then onto the next
-    /// page (newspaper style); the other columns only give their widths.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub snaking_columns: Option<bool>,
-    #[cfg_attr(feature = "serde", serde(default, rename = "type"))]
-    pub list_type: Option<ListType>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub marker_color: Option<ColorSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub start: Option<i32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub reversed: Option<bool>,
-    /// Ordered list separator: `"."` (default), or `[prefix, suffix]` e.g. `["(", ")"]`.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub separator: Option<ListSeparator>,
-    /// List item: overrides the list's marker type (`listType`).
-    #[cfg_attr(feature = "serde", serde(default, rename = "listType"))]
-    pub item_list_type: Option<ListType>,
-    /// Ordered list item: explicit counter value.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub counter: Option<i32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub page_break: Option<PageBreak>,
-    /// With `pageBreak`: orientation of the following pages. On `section`: page orientation.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub page_orientation: Option<Inheritable<PageOrientation>>,
-
-    // Positioning
-    /// Places the node at these page coordinates (a missing `x` or `y` is 0), outside the
-    /// flow: it takes no space, and its margins are ignored.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub absolute_position: Option<Position>,
-    /// Moves the node by this offset from where it would be, outside the flow: it takes no
-    /// space, and its margins are ignored.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub relative_position: Option<Position>,
-
-    // Root-level `section` node (pdfmake 0.3)
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub section: Option<Box<ContentNode>>,
-    /// Section page size (`"inherit"` keeps the current page size).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub page_size: Option<PageSizeSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub page_margins: Option<Inheritable<PageMarginsSpec>>,
-    /// Section header: absent = document header, `null` = none, `"inherit"` = previous section's.
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            default,
-            deserialize_with = "double_option",
-            skip_serializing_if = "Option::is_none"
-        )
-    )]
-    pub header: Option<Option<DynamicContent>>,
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            default,
-            deserialize_with = "double_option",
-            skip_serializing_if = "Option::is_none"
-        )
-    )]
-    pub footer: Option<Option<DynamicContent>>,
-    /// Section watermark: absent = document watermark, `null` = none, `"inherit"` =
-    /// previous section's.
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            default,
-            deserialize_with = "double_option",
-            skip_serializing_if = "Option::is_none"
-        )
-    )]
-    pub watermark: Option<Option<WatermarkSpec>>,
-
-    // Attachments
-    /// A file attachment icon (`width` 7 and `height` 18 by default).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub attachment: Option<AttachmentRef>,
-    /// Attachment icon: `GraphPushPin`, `PaperclipTag`, `Paperclip`, `Graph`, `PushPin` or `Tag`.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub icon: Option<String>,
-    /// Image: opens this attachment when clicked.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub link_to_file: Option<AttachmentRef>,
-
-    // QR codes
-    /// QR code of this text (`background` and `foreground` color it, `fit` sizes it).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub qr: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub foreground: Option<ColorSpec>,
-    /// QR code: quiet zone around the code, in modules (default 0).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub padding: Option<f32>,
-    /// QR code version 1..=40 (default: the smallest that fits).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub version: Option<i32>,
-    /// QR code error correction: `L` (default), `M`, `Q` or `H`.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub ecc_level: Option<String>,
-    /// QR code mode: `numeric`, `alphanumeric` or `octet` (default: the smallest).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub mode: Option<String>,
-    /// QR code mask 0..=7 (default: the best).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub mask: Option<i32>,
-
-    // Tables of contents and references
-    /// A table of contents of the text nodes marked with `tocItem`.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub toc: Option<Box<Toc>>,
-    /// Lists this text node in the table of contents (`true`), the one with this id, or several.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub toc_item: Option<TocItem>,
-    /// Style, margin and number style of this node's table of contents entry.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub toc_style: Option<StyleRef>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub toc_margin: Option<PageMarginsSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub toc_number_style: Option<StyleRef>,
-
-    // Outlines (bookmarks)
-    /// Text: adds the node's first line to the PDF outline.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub outline: Option<bool>,
-    /// Title of the outline entry (default: the node's text).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub outline_text: Option<String>,
-    /// Shows the entry's children when the document opens.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub outline_expanded: Option<bool>,
-    /// `id` of the outline entry this one is nested in (an entry laid out before it).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub outline_parent_id: Option<String>,
-    /// Text: the page number of the text node with this id (a link to it).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub page_reference: Option<String>,
-    /// Text: the text of the text node with this id (a link to it).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub text_reference: Option<String>,
-
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub style: Option<StyleRef>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub margin: Option<PageMarginsSpec>,
-    /// Single sides; `margin` takes precedence (see [`MarginSides`]).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub margin_left: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub margin_top: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub margin_right: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub margin_bottom: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub unbreakable: Option<bool>,
-    /// Node id (`pageBreakBefore` node info; on text, the first line becomes the named
-    /// destination for `linkToDestination`).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub id: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub headline_level: Option<u32>,
-
-    // Inline style overrides
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub font: Option<String>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub font_size: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub bold: Option<bool>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub italics: Option<bool>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub color: Option<ColorSpec>,
-    /// Text background color, or (on a `section`) the section background content.
-    #[cfg_attr(
-        feature = "serde",
-        serde(
-            default,
-            deserialize_with = "double_option",
-            skip_serializing_if = "Option::is_none"
-        )
-    )]
-    pub background: Option<Option<DynamicContent>>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub alignment: Option<Alignment>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub line_height: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub character_spacing: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub opacity: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub decoration: Option<Decoration>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub leading_indent: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub preserve_leading_spaces: Option<bool>,
-    /// Superscript / subscript: 58% of the font size, raised or lowered.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub sup: Option<bool>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub sub: Option<bool>,
-    /// Keep the text on one line (no wrapping, no breaking of long words).
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub no_wrap: Option<bool>,
-    /// `"break-all"`: lines may break between any two characters.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub word_break: Option<WordBreak>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub preserve_trailing_spaces: Option<bool>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub decoration_style: Option<DecorationStyle>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub decoration_color: Option<ColorSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub decoration_thickness: Option<f32>,
-    /// OpenType features: `["smcp", "onum"]`, or `{ "liga": false }` to turn one off.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub font_features: Option<FontFeatures>,
-
-    // Table cell properties
-    /// Table cell: `top` (default), `middle` or `bottom` within its row.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub vertical_alignment: Option<VerticalAlignment>,
-    /// Table: position of a table narrower than the available width.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub table_alignment: Option<Alignment>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub col_span: Option<usize>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub row_span: Option<usize>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub fill_color: Option<ColorSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub fill_opacity: Option<f32>,
-    /// Table cell: a pattern fill `[name, color]` painted over the cell and its content.
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub overlay_pattern: Option<ColorSpec>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub overlay_opacity: Option<f32>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub border: Option<[bool; 4]>,
-    #[cfg_attr(feature = "serde", serde(default))]
-    pub border_color: Option<[Option<ColorSpec>; 4]>,
-}
-
 /// Ordered list separator.
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "serde", derive(Serialize, Deserialize))]
@@ -1134,30 +839,6 @@ impl DynamicContent {
         match self {
             Self::Static(ContentInput::Single(node)) => match node.as_ref() {
                 ContentNode::Text(s) => Some(s),
-                _ => None,
-            },
-            _ => None,
-        }
-    }
-}
-
-impl ContentObject {
-    /// Text background color (`background: "<color>"` on text nodes).
-    pub fn background_color(&self) -> Option<&str> {
-        self.background.as_ref()?.as_ref()?.as_str()
-    }
-
-    /// Text `background`: a color, or a pattern fill `[name, color]`.
-    pub fn background_fill(&self) -> Option<ColorSpec> {
-        match self.background.as_ref()?.as_ref()? {
-            DynamicContent::Static(ContentInput::Single(node)) => match node.as_ref() {
-                ContentNode::Text(s) => Some(ColorSpec::parse(s)),
-                _ => None,
-            },
-            DynamicContent::Static(ContentInput::List(items)) => match items.as_slice() {
-                [ContentNode::Text(name), ContentNode::Text(color)] => {
-                    Some(ColorSpec::pattern_fill(name.clone(), color.clone()))
-                }
                 _ => None,
             },
             _ => None,
@@ -1630,17 +1311,6 @@ impl MarginSides {
 }
 
 impl Style {
-    pub fn margin_sides(&self) -> MarginSides {
-        MarginSides {
-            left: self.margin_left,
-            top: self.margin_top,
-            right: self.margin_right,
-            bottom: self.margin_bottom,
-        }
-    }
-}
-
-impl ContentObject {
     pub fn margin_sides(&self) -> MarginSides {
         MarginSides {
             left: self.margin_left,

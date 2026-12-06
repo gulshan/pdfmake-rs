@@ -7,8 +7,8 @@ use crate::callbacks::{NodeInfo, PageInfo};
 use crate::fonts::FontRegistry;
 use crate::model::{
     Alignment, CallbackId, Color, ColorSpec, ContentNode, DecorationStyle, Dimension,
-    DocumentDefinition, DynamicContent, Inheritable, PageMargins, PageOrientation, PageSize,
-    PageSizeSpec, UnbreakableOverflowPolicy, Watermark, WatermarkSpec,
+    DocumentDefinition, DynamicContent, Inheritable, NodeKind, PageMargins, PageOrientation,
+    PageSize, PageSizeSpec, UnbreakableOverflowPolicy, Watermark, WatermarkSpec,
 };
 use crate::vfs::VirtualFileSystem;
 use crate::PdfMakeError;
@@ -147,10 +147,13 @@ pub(super) fn layout_body<'a>(
     let mut sections: Vec<SectionSlots<'a>> = vec![SectionSlots::default()];
     for node in doc.content.as_slice() {
         let section = match node {
-            ContentNode::Object(o) => o.section.as_deref().map(|s| (o.as_ref(), s)),
+            ContentNode::Object(o) => match o.kind {
+                NodeKind::Section(ref s) => Some((o.as_ref(), s.as_ref())),
+                _ => None,
+            },
             _ => None,
         };
-        let Some((props, body)) = section else {
+        let Some((obj, props)) = section else {
             if engine.pages.is_empty() {
                 engine
                     .pages
@@ -169,7 +172,7 @@ pub(super) fn layout_body<'a>(
                 None => None,
             }
             .unwrap_or(default_page_size);
-            let size = match props.page_orientation {
+            let size = match obj.props.page_orientation {
                 Some(Inheritable::Value(o)) => with_orientation(size, o),
                 Some(Inheritable::Inherit(_)) => match current {
                     Some(p) if p.size.width > p.size.height => {
@@ -207,7 +210,7 @@ pub(super) fn layout_body<'a>(
                 engine.new_page()?;
             }
         }
-        engine.layout_node(body, base)?;
+        engine.layout_node(&props.content, base)?;
     }
     if engine.pages.is_empty() {
         engine

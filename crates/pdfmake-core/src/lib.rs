@@ -26,15 +26,16 @@ pub use callbacks::{
 pub use fonts::{FontFamily, FontMetrics, FontRegistry, FontSource, FontStyle};
 pub use layout::{LayoutOptions, LayoutResult, PageItem};
 pub use model::{
-    Alignment, AttachmentRef, CallbackId, CallbackRef, CanvasKind, Color, ColorSpec, ContentInput,
-    ContentNode, ContentObject, Decoration, DecorationStyle, Dimension, DocumentDefinition,
-    DocumentInfo, DynamicContent, FileSpec, Fit, FontFeatures, Func, ImageCover, ImageSource,
-    InfoValue, InheritKeyword, Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle,
-    LayoutNumber, LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak,
-    PageBreakBefore, PageMargins, PageOrientation, PageSize, PatternDefinition, PdfPermissions,
-    Position, Style, StyleNames, StyleRef, TableDefinition, TableHeights, TableLayoutSpec,
-    TableWidths, Toc, TocItem, UnbreakableOverflowPolicy, VerticalAlignment, Watermark,
-    WatermarkSpec, WordBreak,
+    Alignment, AttachmentNode, AttachmentRef, CallbackId, CallbackRef, CanvasKind, CellProps,
+    Color, ColorSpec, ColumnsNode, ContentInput, ContentNode, ContentObject, Decoration,
+    DecorationStyle, Dimension, DocumentDefinition, DocumentInfo, DynamicContent, FileSpec, Fit,
+    FontFeatures, Func, ImageContent, ImageCover, ImageNode, ImageSource, InfoValue,
+    InheritKeyword, Inheritable, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber,
+    LineCap, LineJoin, LineStyle, ListNode, ListSeparator, ListType, NamedList, NodeKind,
+    NodeProps, PageBreak, PageBreakBefore, PageMargins, PageOrientation, PageSize,
+    PatternDefinition, PdfPermissions, Position, QrNode, SectionNode, Style, StyleNames, StyleRef,
+    TableDefinition, TableHeights, TableLayoutSpec, TableNode, TableWidths, Toc, TocItem,
+    UnbreakableOverflowPolicy, VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
 };
 pub use standard_fonts::StandardFont;
 pub use table_layouts::{builtin_table_layout, builtin_table_layouts, TableLayout};

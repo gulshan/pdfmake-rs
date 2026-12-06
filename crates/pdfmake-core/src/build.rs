@@ -31,14 +31,16 @@ use std::sync::Arc;
 
 pub use crate::callbacks::{PageBreakContext, PageInfo, TableNodeInfo};
 pub use crate::model::{
-    Alignment, AttachmentRef, CanvasColor, CanvasDash, CanvasKind, CanvasPoint, CanvasVector,
-    Color, ColorSpec, ContentInput, ContentNode, ContentObject, CornerRadius, Decoration,
-    DecorationStyle, Dimension, DocumentDefinition, DocumentInfo, DynamicContent, FileSpec, Fit,
-    Func, ImageCover, ImageSource, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber,
-    LineCap, LineJoin, LineStyle, ListSeparator, ListType, NamedList, PageBreak, PageBreakBefore,
-    PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec, PatternDefinition, PdfPermissions,
-    Style, StyleRef, TableDefinition, TableHeights, TableLayoutSpec, TableWidths, Toc, TocItem,
-    VerticalAlignment, Watermark, WatermarkSpec, WordBreak,
+    Alignment, AttachmentNode, AttachmentRef, CanvasColor, CanvasDash, CanvasKind, CanvasPoint,
+    CanvasVector, CellProps, Color, ColorSpec, ColumnsNode, ContentInput, ContentNode,
+    ContentObject, CornerRadius, Decoration, DecorationStyle, Dimension, DocumentDefinition,
+    DocumentInfo, DynamicContent, FileSpec, Fit, Func, ImageContent, ImageCover, ImageNode,
+    ImageSource, InlineTableLayout, LayoutColor, LayoutLineStyle, LayoutNumber, LineCap, LineJoin,
+    LineStyle, ListNode, ListSeparator, ListType, NamedList, NodeKind, NodeProps, PageBreak,
+    PageBreakBefore, PageMarginsSpec, PageOrientation, PageSize, PageSizeSpec, PatternDefinition,
+    PdfPermissions, QrNode, SectionNode, Style, StyleRef, TableDefinition, TableHeights,
+    TableLayoutSpec, TableNode, TableWidths, Toc, TocItem, VerticalAlignment, Watermark,
+    WatermarkSpec, WordBreak,
 };
 pub use crate::{nodes, row};
 
@@ -73,63 +75,77 @@ fn collect<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Vec<Cont
     items.into_iter().map(Into::into).collect()
 }
 
-fn node(f: impl FnOnce(&mut ContentObject)) -> Node {
-    let mut n = Node::default();
-    f(&mut n.0);
-    n
+fn node(kind: NodeKind) -> Node {
+    Node(Box::new(ContentObject::new(kind)))
+}
+
+fn list(ordered: bool, items: Vec<ContentNode>) -> Node {
+    node(NodeKind::List(Box::new(ListNode {
+        ordered,
+        items,
+        ..Default::default()
+    })))
 }
 
 /// Text: a string, a number, or spans (`nodes!["plain ", text("bold").bold()]`).
 pub fn text(content: impl Into<ContentNode>) -> Node {
-    node(|o| o.text = Some(Box::new(content.into())))
+    node(NodeKind::Text(Box::new(content.into())))
 }
 
 /// Nodes one below the other.
 pub fn stack<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
-    node(|o| o.stack = Some(collect(items)))
+    node(NodeKind::Stack(collect(items)))
 }
 
 /// Nodes side by side (set each column's `width`; the default is `*`).
 pub fn columns<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
-    node(|o| o.columns = Some(collect(items)))
+    node(NodeKind::Columns(ColumnsNode {
+        columns: collect(items),
+        snaking: None,
+    }))
 }
 
 /// Bulleted list.
 pub fn ul<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
-    node(|o| o.ul = Some(collect(items)))
+    list(false, collect(items))
 }
 
 /// Numbered list.
 pub fn ol<T: Into<ContentNode>>(items: impl IntoIterator<Item = T>) -> Node {
-    node(|o| o.ol = Some(collect(items)))
+    list(true, collect(items))
 }
 
 /// Image: a data URL, a VFS file name, or a name from the document's `images`.
 pub fn image(src: impl Into<String>) -> Node {
-    node(|o| o.image = Some(src.into()))
+    node(NodeKind::Image(Box::new(ImageNode::new(
+        ImageContent::Raster(src.into()),
+    ))))
 }
 
 /// SVG markup.
 pub fn svg(markup: impl Into<String>) -> Node {
-    node(|o| o.svg = Some(markup.into()))
+    node(NodeKind::Image(Box::new(ImageNode::new(
+        ImageContent::Svg(markup.into()),
+    ))))
 }
 
 /// Vector drawing (see [`CanvasVector::rect`] and the other constructors).
 pub fn canvas(vectors: impl IntoIterator<Item = CanvasVector>) -> Node {
-    node(|o| o.canvas = Some(vectors.into_iter().collect()))
+    node(NodeKind::Canvas(vectors.into_iter().collect()))
 }
 
 /// A table with these column widths; add rows with [`Table::row`].
 pub fn table<D: Into<Dimension>>(widths: impl IntoIterator<Item = D>) -> Table {
     Table {
-        node: node(|o| {
-            o.table = Some(TableDefinition {
+        node: node(NodeKind::Table(Box::new(TableNode {
+            table: TableDefinition {
                 widths: Some(TableWidths::PerColumn(
                     widths.into_iter().map(Into::into).collect(),
                 )),
                 ..Default::default()
-            })
-        }),
+            },
+            ..Default::default()
+        }))),
     }
 }
 
@@ -141,28 +157,34 @@ pub fn page_break() -> Node {
 /// A file attachment icon (7 x 18 points unless sized with [`Styled::width`] /
 /// [`Styled::height`]): a name from [`DocumentDefinition::attachment`] or a [`FileSpec`].
 pub fn attachment(file: impl Into<AttachmentRef>) -> Node {
-    node(|o| o.attachment = Some(file.into()))
+    node(NodeKind::Attachment(Box::new(AttachmentNode {
+        file: file.into(),
+        icon: None,
+    })))
 }
 
 /// A QR code of `data` (5 points per module unless [`Node::qr_fit`]; colored with
 /// [`Styled::background`] and [`Node::foreground`]).
 pub fn qr(data: impl Into<String>) -> Node {
-    node(|o| o.qr = Some(data.into()))
+    node(NodeKind::Qr(Box::new(QrNode {
+        data: data.into(),
+        ..Default::default()
+    })))
 }
 
 /// A table of contents of the text nodes marked with [`Styled::toc_item`].
 pub fn toc(toc: Toc) -> Node {
-    node(|o| o.toc = Some(Box::new(toc)))
+    node(NodeKind::Toc(Box::new(toc)))
 }
 
 /// The page number of the text node with this [`id`](Styled::id), linking to it.
 pub fn page_reference(id: impl Into<String>) -> Node {
-    node(|o| o.page_reference = Some(id.into()))
+    node(NodeKind::PageReference(id.into()))
 }
 
 /// The text of the text node with this [`id`](Styled::id), linking to it.
 pub fn text_reference(id: impl Into<String>) -> Node {
-    node(|o| o.text_reference = Some(id.into()))
+    node(NodeKind::TextReference(id.into()))
 }
 
 /// Table of contents builder: `Toc::new().title(text("Contents").bold())`.
@@ -311,7 +333,7 @@ pub trait Styled: Sized {
     fn style(self, name: impl Into<String>) -> Self {
         self.with(|o| {
             let name = name.into();
-            o.style = Some(match o.style.take() {
+            o.props.style = Some(match o.props.style.take() {
                 None => StyleRef::Single(name),
                 Some(StyleRef::Multiple(mut styles)) => {
                     styles.push(StyleRef::Single(name));
@@ -322,31 +344,26 @@ pub trait Styled: Sized {
         })
     }
     fn font(self, family: impl Into<String>) -> Self {
-        self.with(|o| o.font = Some(family.into()))
+        self.with(|o| o.props.inline.font = Some(family.into()))
     }
     fn font_size(self, size: f32) -> Self {
-        self.with(|o| o.font_size = Some(size))
+        self.with(|o| o.props.inline.font_size = Some(size))
     }
     fn bold(self) -> Self {
-        self.with(|o| o.bold = Some(true))
+        self.with(|o| o.props.inline.bold = Some(true))
     }
     fn italics(self) -> Self {
-        self.with(|o| o.italics = Some(true))
+        self.with(|o| o.props.inline.italics = Some(true))
     }
     fn color(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.color = Some(color.into()))
+        self.with(|o| o.props.inline.color = Some(color.into()))
     }
     /// Text background color.
     fn background(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| {
-            let css = ContentNode::Text(color.into().to_css());
-            o.background = Some(Some(DynamicContent::Static(ContentInput::Single(
-                Box::new(css),
-            ))))
-        })
+        self.with(|o| o.props.inline.background = Some(color.into()))
     }
     fn alignment(self, alignment: Alignment) -> Self {
-        self.with(|o| o.alignment = Some(alignment))
+        self.with(|o| o.props.inline.alignment = Some(alignment))
     }
     fn left(self) -> Self {
         self.alignment(Alignment::Left)
@@ -361,16 +378,16 @@ pub trait Styled: Sized {
         self.alignment(Alignment::Justify)
     }
     fn line_height(self, factor: f32) -> Self {
-        self.with(|o| o.line_height = Some(factor))
+        self.with(|o| o.props.inline.line_height = Some(factor))
     }
     fn character_spacing(self, spacing: f32) -> Self {
-        self.with(|o| o.character_spacing = Some(spacing))
+        self.with(|o| o.props.inline.character_spacing = Some(spacing))
     }
     fn opacity(self, opacity: f32) -> Self {
-        self.with(|o| o.opacity = Some(opacity))
+        self.with(|o| o.props.inline.opacity = Some(opacity))
     }
     fn decoration(self, decoration: Decoration) -> Self {
-        self.with(|o| o.decoration = Some(decoration))
+        self.with(|o| o.props.inline.decoration = Some(decoration))
     }
     fn underline(self) -> Self {
         self.decoration(Decoration::Underline)
@@ -382,81 +399,81 @@ pub trait Styled: Sized {
         self.decoration(Decoration::Overline)
     }
     fn leading_indent(self, indent: f32) -> Self {
-        self.with(|o| o.leading_indent = Some(indent))
+        self.with(|o| o.props.inline.leading_indent = Some(indent))
     }
     fn preserve_leading_spaces(self) -> Self {
-        self.with(|o| o.preserve_leading_spaces = Some(true))
+        self.with(|o| o.props.inline.preserve_leading_spaces = Some(true))
     }
     /// Trailing spaces count for alignment instead of being cut at line ends.
     fn preserve_trailing_spaces(self) -> Self {
-        self.with(|o| o.preserve_trailing_spaces = Some(true))
+        self.with(|o| o.props.inline.preserve_trailing_spaces = Some(true))
     }
     /// Superscript: 58% of the font size, raised.
     fn sup(self) -> Self {
-        self.with(|o| o.sup = Some(true))
+        self.with(|o| o.props.inline.sup = Some(true))
     }
     /// Subscript: 58% of the font size, lowered.
     fn sub(self) -> Self {
-        self.with(|o| o.sub = Some(true))
+        self.with(|o| o.props.inline.sub = Some(true))
     }
     /// Keeps the text on one line: no wrapping, and long words are not broken.
     fn no_wrap(self) -> Self {
-        self.with(|o| o.no_wrap = Some(true))
+        self.with(|o| o.props.inline.no_wrap = Some(true))
     }
     /// `WordBreak::BreakAll`: lines may break between any two characters.
     fn word_break(self, word_break: WordBreak) -> Self {
-        self.with(|o| o.word_break = Some(word_break))
+        self.with(|o| o.props.inline.word_break = Some(word_break))
     }
     fn decoration_style(self, style: DecorationStyle) -> Self {
-        self.with(|o| o.decoration_style = Some(style))
+        self.with(|o| o.props.inline.decoration_style = Some(style))
     }
     /// Decoration color (default: the text color).
     fn decoration_color(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.decoration_color = Some(color.into()))
+        self.with(|o| o.props.inline.decoration_color = Some(color.into()))
     }
     fn decoration_thickness(self, thickness: f32) -> Self {
-        self.with(|o| o.decoration_thickness = Some(thickness))
+        self.with(|o| o.props.inline.decoration_thickness = Some(thickness))
     }
     /// OpenType features to turn on, such as `["smcp", "onum"]` (`"-liga"` turns one off).
     fn font_features<S: Into<String>>(self, features: impl IntoIterator<Item = S>) -> Self {
         let list = features.into_iter().map(Into::into).collect();
-        self.with(|o| o.font_features = Some(crate::model::FontFeatures::List(list)))
+        self.with(|o| o.props.inline.font_features = Some(crate::model::FontFeatures::List(list)))
     }
 
     /// `margin`: one value, `[horizontal, vertical]` or `[left, top, right, bottom]`.
     fn margin(self, margin: impl Into<PageMarginsSpec>) -> Self {
-        self.with(|o| o.margin = Some(margin.into()))
+        self.with(|o| o.props.inline.margin = Some(margin.into()))
     }
     fn margin_left(self, v: f32) -> Self {
-        self.with(|o| o.margin_left = Some(v))
+        self.with(|o| o.props.inline.margin_left = Some(v))
     }
     fn margin_top(self, v: f32) -> Self {
-        self.with(|o| o.margin_top = Some(v))
+        self.with(|o| o.props.inline.margin_top = Some(v))
     }
     fn margin_right(self, v: f32) -> Self {
-        self.with(|o| o.margin_right = Some(v))
+        self.with(|o| o.props.inline.margin_right = Some(v))
     }
     fn margin_bottom(self, v: f32) -> Self {
-        self.with(|o| o.margin_bottom = Some(v))
+        self.with(|o| o.props.inline.margin_bottom = Some(v))
     }
 
     /// Column width, or image/SVG width.
     fn width(self, width: impl Into<Dimension>) -> Self {
-        self.with(|o| o.width = Some(width.into()))
+        self.with(|o| o.props.width = Some(width.into()))
     }
     fn height(self, height: impl Into<Dimension>) -> Self {
-        self.with(|o| o.height = Some(height.into()))
+        self.with(|o| o.props.height = Some(height.into()))
     }
 
     fn page_break_before(self) -> Self {
-        self.with(|o| o.page_break = Some(PageBreak::Before))
+        self.with(|o| o.props.page_break = Some(PageBreak::Before))
     }
     fn page_break_after(self) -> Self {
-        self.with(|o| o.page_break = Some(PageBreak::After))
+        self.with(|o| o.props.page_break = Some(PageBreak::After))
     }
     /// Keeps the node on one page when it fits.
     fn unbreakable(self) -> Self {
-        self.with(|o| o.unbreakable = Some(true))
+        self.with(|o| o.props.unbreakable = Some(true))
     }
     /// pdfmake's `absolutePosition`: places the node at page coordinates `(x, y)`, outside
     /// the flow (it takes no space, and its margins are ignored).
@@ -465,7 +482,7 @@ pub trait Styled: Sized {
             x: Some(x),
             y: Some(y),
         };
-        self.with(|o| o.absolute_position = Some(p))
+        self.with(|o| o.props.absolute_position = Some(p))
     }
     /// pdfmake's `relativePosition`: moves the node by `(x, y)` from where it would be,
     /// outside the flow (it takes no space, and its margins are ignored).
@@ -474,81 +491,81 @@ pub trait Styled: Sized {
             x: Some(x),
             y: Some(y),
         };
-        self.with(|o| o.relative_position = Some(p))
+        self.with(|o| o.props.relative_position = Some(p))
     }
     /// Node id: `pageBreakBefore` node info, and the target of `link_to_destination`.
     fn id(self, id: impl Into<String>) -> Self {
-        self.with(|o| o.id = Some(id.into()))
+        self.with(|o| o.props.id = Some(id.into()))
     }
     fn headline_level(self, level: u32) -> Self {
-        self.with(|o| o.headline_level = Some(level))
+        self.with(|o| o.props.headline_level = Some(level))
     }
 
     fn link(self, url: impl Into<String>) -> Self {
-        self.with(|o| o.link = Some(url.into()))
+        self.with(|o| o.props.inline.link = Some(url.into()))
     }
     /// Link to a page (1-based).
     fn link_to_page(self, page: u32) -> Self {
-        self.with(|o| o.link_to_page = Some(page as f64))
+        self.with(|o| o.props.inline.link_to_page = Some(page as f64))
     }
     /// Link to the node with this [`id`](Styled::id).
     fn link_to_destination(self, id: impl Into<String>) -> Self {
-        self.with(|o| o.link_to_destination = Some(id.into()))
+        self.with(|o| o.props.inline.link_to_destination = Some(id.into()))
     }
 
     // Table cell properties
     fn col_span(self, n: usize) -> Self {
-        self.with(|o| o.col_span = Some(n))
+        self.with(|o| o.props.cell.col_span = Some(n))
     }
     fn row_span(self, n: usize) -> Self {
-        self.with(|o| o.row_span = Some(n))
+        self.with(|o| o.props.cell.row_span = Some(n))
     }
     fn fill_color(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.fill_color = Some(color.into()))
+        self.with(|o| o.props.cell.fill_color = Some(color.into()))
     }
     fn fill_opacity(self, opacity: f32) -> Self {
-        self.with(|o| o.fill_opacity = Some(opacity))
+        self.with(|o| o.props.cell.fill_opacity = Some(opacity))
     }
     /// Table cell: the document pattern `name` in `color`, painted over the cell.
     fn overlay_pattern(self, name: impl Into<String>, color: impl Into<String>) -> Self {
-        self.with(|o| o.overlay_pattern = Some(ColorSpec::pattern_fill(name, color)))
+        self.with(|o| o.props.cell.overlay_pattern = Some(ColorSpec::pattern_fill(name, color)))
     }
     fn overlay_opacity(self, opacity: f32) -> Self {
-        self.with(|o| o.overlay_opacity = Some(opacity))
+        self.with(|o| o.props.cell.overlay_opacity = Some(opacity))
     }
     /// Cell borders: `[left, top, right, bottom]`.
     fn border(self, sides: [bool; 4]) -> Self {
-        self.with(|o| o.border = Some(sides))
+        self.with(|o| o.props.cell.border = Some(sides))
     }
     /// Cell border colors: `[left, top, right, bottom]`.
     fn border_color(self, colors: [Option<ColorSpec>; 4]) -> Self {
-        self.with(|o| o.border_color = Some(colors))
+        self.with(|o| o.props.cell.border_color = Some(colors))
     }
     /// Adds this text node's first line to the PDF outline (bookmarks).
     fn outline(self) -> Self {
-        self.with(|o| o.outline = Some(true))
+        self.with(|o| o.props.outline = Some(true))
     }
     /// Title of the outline entry (default: the node's text).
     fn outline_text(self, title: impl Into<String>) -> Self {
-        self.with(|o| o.outline_text = Some(title.into()))
+        self.with(|o| o.props.outline_text = Some(title.into()))
     }
     /// Shows the outline entry's children when the document opens.
     fn outline_expanded(self) -> Self {
-        self.with(|o| o.outline_expanded = Some(true))
+        self.with(|o| o.props.outline_expanded = Some(true))
     }
     /// Nests the outline entry in the one of the node with this `id`.
     fn outline_parent_id(self, id: impl Into<String>) -> Self {
-        self.with(|o| o.outline_parent_id = Some(id.into()))
+        self.with(|o| o.props.outline_parent_id = Some(id.into()))
     }
     /// Lists this text node in the default table of contents.
     fn toc_item(self) -> Self {
-        self.with(|o| o.toc_item = Some(TocItem::Flag(true)))
+        self.with(|o| o.props.toc_item = Some(TocItem::Flag(true)))
     }
     /// Lists this text node in the table of contents with this id (call again for more).
     fn toc_item_in(self, toc: impl Into<String>) -> Self {
         self.with(|o| {
             let toc = TocItem::Id(toc.into());
-            o.toc_item = Some(match o.toc_item.take() {
+            o.props.toc_item = Some(match o.props.toc_item.take() {
                 None | Some(TocItem::Flag(false)) => toc,
                 Some(TocItem::List(mut items)) => {
                     items.push(toc);
@@ -560,18 +577,18 @@ pub trait Styled: Sized {
     }
     /// Style of this node's table of contents entry.
     fn toc_style(self, style: impl Into<StyleRef>) -> Self {
-        self.with(|o| o.toc_style = Some(style.into()))
+        self.with(|o| o.props.toc_style = Some(style.into()))
     }
     fn toc_number_style(self, style: impl Into<StyleRef>) -> Self {
-        self.with(|o| o.toc_number_style = Some(style.into()))
+        self.with(|o| o.props.toc_number_style = Some(style.into()))
     }
     fn toc_margin(self, margin: impl Into<PageMarginsSpec>) -> Self {
-        self.with(|o| o.toc_margin = Some(margin.into()))
+        self.with(|o| o.props.toc_margin = Some(margin.into()))
     }
 
     /// Cell content position within its row (content that stays on one page).
     fn vertical_alignment(self, alignment: VerticalAlignment) -> Self {
-        self.with(|o| o.vertical_alignment = Some(alignment))
+        self.with(|o| o.props.cell.vertical_alignment = Some(alignment))
     }
 }
 
@@ -587,127 +604,214 @@ impl Styled for Table {
     }
 }
 
-/// Properties of particular node kinds.
+/// Properties of particular node kinds (ignored on other kinds).
 impl Node {
     pub fn into_node(self) -> ContentNode {
         self.into()
     }
 
+    fn edit_kind(self, f: impl FnOnce(&mut NodeKind)) -> Self {
+        self.with(|o| f(&mut o.kind))
+    }
+
     /// Columns: space between columns.
     pub fn column_gap(self, gap: f32) -> Self {
-        self.with(|o| o.column_gap = Some(gap))
+        self.with(|o| o.props.inline.column_gap = Some(gap))
     }
 
     /// Columns: the first column's content flows into the next columns, then onto the next
     /// page; the other columns only give their widths.
     pub fn snaking_columns(self) -> Self {
-        self.with(|o| o.snaking_columns = Some(true))
+        self.edit_kind(|k| {
+            if let NodeKind::Columns(n) = k {
+                n.snaking = Some(true);
+            }
+        })
     }
 
     /// Lists: marker type (on a list item: that item's marker).
     pub fn list_type(self, kind: ListType) -> Self {
-        self.with(|o| {
-            if o.ul.is_some() || o.ol.is_some() {
-                o.list_type = Some(kind)
-            } else {
-                o.item_list_type = Some(kind)
-            }
+        self.with(|o| match o.kind {
+            NodeKind::List(ref mut l) => l.list_type = Some(kind),
+            _ => o.props.item_list_type = Some(kind),
         })
     }
     pub fn marker_color(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.marker_color = Some(color.into()))
+        self.with(|o| o.props.marker_color = Some(color.into()))
     }
     /// Numbered lists: first number.
-    pub fn start(self, n: i32) -> Self {
-        self.with(|o| o.start = Some(n))
+    pub fn start(self, start: i32) -> Self {
+        self.edit_kind(|k| {
+            if let NodeKind::List(n) = k {
+                n.start = Some(start);
+            }
+        })
     }
     pub fn reversed(self) -> Self {
-        self.with(|o| o.reversed = Some(true))
+        self.edit_kind(|k| {
+            if let NodeKind::List(n) = k {
+                n.reversed = Some(true);
+            }
+        })
     }
     /// Numbered lists: text after the number (`"."` by default), or `(prefix, suffix)`.
     pub fn separator(self, separator: ListSeparator) -> Self {
-        self.with(|o| o.separator = Some(separator))
+        self.edit_kind(|k| {
+            if let NodeKind::List(n) = k {
+                n.separator = Some(separator);
+            }
+        })
     }
     /// Numbered list item: its number.
     pub fn counter(self, n: i32) -> Self {
-        self.with(|o| o.counter = Some(n))
+        self.with(|o| o.props.counter = Some(n))
     }
 
     /// Attachment icon: `"PushPin"` (the viewer's default), `"Paperclip"`, `"Tag"`, `"Graph"`, …
     pub fn icon(self, icon: impl Into<String>) -> Self {
-        self.with(|o| o.icon = Some(icon.into()))
+        self.edit_kind(|k| {
+            if let NodeKind::Attachment(n) = k {
+                n.icon = Some(icon.into());
+            }
+        })
     }
     /// Image: clicking it opens this attachment.
     pub fn link_to_file(self, file: impl Into<AttachmentRef>) -> Self {
-        self.with(|o| o.link_to_file = Some(file.into()))
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.link_to_file = Some(file.into());
+            }
+        })
     }
 
     /// QR code: module size `floor(size / modules)`, so the code is at most `size` wide.
     pub fn qr_fit(self, size: f32) -> Self {
-        self.with(|o| o.fit = Some(Fit::Size(size)))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.fit = Some(Fit::Size(size));
+            }
+        })
     }
     /// QR code module color (default black).
     pub fn foreground(self, color: impl Into<ColorSpec>) -> Self {
-        self.with(|o| o.foreground = Some(color.into()))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.foreground = Some(color.into());
+            }
+        })
     }
     /// QR code quiet zone, in modules (default 0).
     pub fn qr_padding(self, modules: f32) -> Self {
-        self.with(|o| o.padding = Some(modules))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.padding = Some(modules);
+            }
+        })
     }
     /// QR code version 1..=40 (default: the smallest that fits).
     pub fn qr_version(self, version: i32) -> Self {
-        self.with(|o| o.version = Some(version))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.version = Some(version);
+            }
+        })
     }
     /// QR code error correction: `"L"` (default), `"M"`, `"Q"` or `"H"`.
     pub fn ecc_level(self, level: impl Into<String>) -> Self {
-        self.with(|o| o.ecc_level = Some(level.into()))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.ecc_level = Some(level.into());
+            }
+        })
     }
     /// QR code mode: `"numeric"`, `"alphanumeric"` or `"octet"` (default: the smallest).
     pub fn qr_mode(self, mode: impl Into<String>) -> Self {
-        self.with(|o| o.mode = Some(mode.into()))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.mode = Some(mode.into());
+            }
+        })
     }
     /// QR code mask 0..=7 (default: the best).
     pub fn qr_mask(self, mask: i32) -> Self {
-        self.with(|o| o.mask = Some(mask))
+        self.edit_kind(|k| {
+            if let NodeKind::Qr(n) = k {
+                n.mask = Some(mask);
+            }
+        })
     }
 
     /// Images and SVGs: fit inside `width` x `height`, keeping the aspect ratio.
     pub fn fit(self, width: f32, height: f32) -> Self {
-        self.with(|o| o.fit = Some(Fit::Box([width, height])))
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.fit = Some(Fit::Box([width, height]));
+            }
+        })
     }
     /// Images and SVGs: fill `width` x `height` and clip.
     pub fn cover(self, width: f32, height: f32) -> Self {
-        self.with(|o| {
-            o.cover = Some(ImageCover {
-                width: Some(width),
-                height: Some(height),
-                ..Default::default()
-            })
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.cover = Some(ImageCover {
+                    width: Some(width),
+                    height: Some(height),
+                    ..Default::default()
+                });
+            }
         })
     }
     pub fn max_width(self, v: f32) -> Self {
-        self.with(|o| o.max_width = Some(v))
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.max_width = Some(v);
+            }
+        })
     }
     pub fn max_height(self, v: f32) -> Self {
-        self.with(|o| o.max_height = Some(v))
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.max_height = Some(v);
+            }
+        })
     }
     pub fn min_width(self, v: f32) -> Self {
-        self.with(|o| o.min_width = Some(v))
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.min_width = Some(v);
+            }
+        })
     }
     pub fn min_height(self, v: f32) -> Self {
-        self.with(|o| o.min_height = Some(v))
+        self.edit_kind(|k| {
+            if let NodeKind::Image(n) = k {
+                n.min_height = Some(v);
+            }
+        })
     }
 }
 
 impl Table {
+    fn table_node(&mut self) -> &mut TableNode {
+        let kind = &mut self.node.0.kind;
+        if !matches!(kind, NodeKind::Table(_)) {
+            *kind = NodeKind::Table(Box::default());
+        }
+        match kind {
+            NodeKind::Table(t) => t,
+            _ => unreachable!(),
+        }
+    }
+
     fn def(&mut self) -> &mut TableDefinition {
-        self.node.0.table.get_or_insert_with(Default::default)
+        &mut self.table_node().table
     }
 
     /// Position of the table when it is narrower than the available width
     /// (`tableAlignment`); `alignment` (via [`Styled`]) aligns the cells' text instead.
-    pub fn table_alignment(self, alignment: Alignment) -> Self {
-        self.with(|o| o.table_alignment = Some(alignment))
+    pub fn table_alignment(mut self, alignment: Alignment) -> Self {
+        self.table_node().alignment = Some(alignment);
+        self
     }
 
     /// Alignment of every cell in each column (header rows included), like Typst's
@@ -775,8 +879,9 @@ impl Table {
     }
 
     /// Lines and paddings: a built-in or registered layout name, or an inline layout.
-    pub fn layout(self, layout: impl Into<TableLayoutSpec>) -> Self {
-        self.with(|o| o.layout = Some(layout.into()))
+    pub fn layout(mut self, layout: impl Into<TableLayoutSpec>) -> Self {
+        self.table_node().layout = Some(layout.into());
+        self
     }
 }
 

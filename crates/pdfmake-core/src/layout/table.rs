@@ -4,7 +4,8 @@
 use std::rc::Rc;
 
 use super::canvas::dash_pattern;
-use super::{Fill, LayoutEngine, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
+use super::engine::LayoutEngine;
+use super::{Fill, PageItem, PositionedLine, PositionedRect, ResolvedStyle};
 use crate::callbacks::{CallbackResolver, TableNodeInfo};
 use crate::model::{
     Alignment, CallbackId, Color, ColorSpec, ContentNode, ContentObject, Dimension,

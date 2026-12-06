@@ -2,8 +2,14 @@
 //! paths pdfkit draws for each vector type (`rect`, `ellipse`, `line`, `polyline`, `path`).
 
 use crate::model::{
-    CanvasDash, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap, LineJoin,
+    Alignment, CanvasDash, CanvasKind, CanvasVector, Color, ColorSpec, CornerRadius, LineCap,
+    LineJoin,
 };
+use crate::PdfMakeError;
+
+use super::engine::LayoutEngine;
+use super::page::PageItem;
+use super::style::ResolvedStyle;
 
 /// pdfkit `dash(length, { space: space || length, phase })` as `([dash, gap], phase)`;
 /// `None` for a dash pdfkit cannot draw.
@@ -651,6 +657,35 @@ fn segment_to_bezier([cx, cy, th0, th1, rx, ry, sin_th, cos_th]: [f64; 8]) -> [f
         a00 * x3 + a01 * y3,
         a10 * x3 + a11 * y3,
     ]
+}
+
+impl<'a> LayoutEngine<'a> {
+    pub(super) fn layout_canvas(
+        &mut self,
+        vectors: &[CanvasVector],
+        style: &ResolvedStyle,
+    ) -> Result<(), PdfMakeError> {
+        let (w, h) = measure(vectors);
+        self.ensure_space(h)?;
+        if self.cursor_y + h > self.max_y() && !self.no_break {
+            return Err(PdfMakeError::InvalidDocument(
+                "Content cannot fit on a page within the available space.".into(),
+            ));
+        }
+        let offset = match style.alignment {
+            Alignment::Right => self.area_width - w,
+            Alignment::Center => (self.area_width - w) / 2.0,
+            Alignment::Left | Alignment::Justify => 0.0,
+        };
+        let (x, y) = (self.area_left + offset, self.cursor_y);
+        for v in vectors {
+            if let Some(placed) = position(v, x, y) {
+                self.push_item(PageItem::Vector(placed));
+            }
+        }
+        self.cursor_y += h;
+        Ok(())
+    }
 }
 
 #[cfg(test)]

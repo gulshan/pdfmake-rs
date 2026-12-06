@@ -139,7 +139,7 @@ impl Refs {
         let own;
         if is_text(obj) {
             if inner.is_none() {
-                own = super::node_id(obj).map(str::to_string);
+                own = super::node::node_id(obj).map(str::to_string);
                 inner = own.as_deref();
             }
             if let (Some(id), Some(target)) = (obj.id.as_deref(), inner) {
@@ -218,7 +218,7 @@ impl Refs {
                 let text = self
                     .texts
                     .get(id)
-                    .and_then(super::flatten_text)
+                    .and_then(super::text::flatten_text)
                     .unwrap_or_default();
                 (text.to_lowercase(), text)
             };
